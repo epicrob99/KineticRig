@@ -1,5 +1,7 @@
 # Kinetic Rig 0.9.13
 
+Kinetic Rig is licensed under the [GNU General Public License version 3](LICENSE) (GPL-3.0-only). Third-party components retain their own licenses. See [third-party notices](licenses/).
+
 ## 0.9.13 experimental release
 
 **Regional FSMP starts off.** Kinetic Rig handles locally owned regions unless you opt into FSMP selection under **Rig options**. You can exclude individual regions and switch the feature off without deleting your saved choices. External physics controllers keep ownership of their active bones. The NBCPP importer now reads EngineOverrides.ini and offers a separate opt-in import for Reset.ini.

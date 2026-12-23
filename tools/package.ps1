@@ -40,7 +40,7 @@ try {
     Copy-Item tools/himbo.py,tools/smp_lab.py,migration/SmpStock.json "$stage/core/KineticRig"
     Copy-Item licenses "$stage/core/KineticRig" -Recurse
     Copy-Item examples "$stage/core/KineticRig/Examples" -Recurse
-    Copy-Item PRESETS.txt "$stage/core/KineticRig"
+    Copy-Item LICENSE,PRESETS.txt "$stage/core/KineticRig"
     Copy-Item README.md,PHYSICS-099.md,ROADMAP-0913.md,REGIONAL-PRESETS.md,CBPC-IMPORT.md,VALIDATION.md,PROFILES.md,NATIVE-3BA.md,SCRIPT-AUDIT.md,MOTION-PREVIEW.md,SOS-TNG.md "$stage/core/KineticRig"
     New-Item -ItemType Directory -Force "$stage/core/SKSE/Plugins/KineticRig/Rigs" | Out-Null
     Copy-Item presets "$stage/core/SKSE/Plugins/KineticRig/Presets" -Recurse
@@ -111,7 +111,7 @@ try {
     } finally {Pop-Location}
     $source="$stage/source"
     New-Item -ItemType Directory -Force $source | Out-Null
-    Copy-Item CMakeLists.txt,PRESETS.txt,README.md,PHYSICS-099.md,ROADMAP-0913.md,REGIONAL-PRESETS.md,CBPC-IMPORT.md,VALIDATION.md,PROFILES.md,NATIVE-3BA.md,SCRIPT-AUDIT.md,MOTION-PREVIEW.md,SOS-TNG.md,src,papyrus,licenses,migration,profiles,presets,settings,assignments,examples $source -Recurse
+    Copy-Item LICENSE,CMakeLists.txt,PRESETS.txt,README.md,PHYSICS-099.md,ROADMAP-0913.md,REGIONAL-PRESETS.md,CBPC-IMPORT.md,VALIDATION.md,PROFILES.md,NATIVE-3BA.md,SCRIPT-AUDIT.md,MOTION-PREVIEW.md,SOS-TNG.md,src,papyrus,licenses,migration,profiles,presets,settings,assignments,examples $source -Recurse
     foreach($folder in 'tests','tools'){
         New-Item -ItemType Directory -Force "$source/$folder" | Out-Null
         Get-ChildItem -LiteralPath $folder -File | Copy-Item -Destination "$source/$folder"
