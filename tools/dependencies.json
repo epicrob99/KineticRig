@@ -1,0 +1,43 @@
+[
+  {
+    "file": "imgui-1.92.5.zip",
+    "url": "https://codeload.github.com/ocornut/imgui/zip/refs/tags/v1.92.5",
+    "sha256": "999358dd8e78b65900bd49db57b88ae2105ac8d7018d6a52fb9b9ae67f122592",
+    "extractTo": ".",
+    "marker": "imgui-1.92.5/backends/imgui_impl_dx11.cpp"
+  },
+  {
+    "file": "vr-helper.zip",
+    "url": "https://codeload.github.com/alandtse/imgui-vr-helper/zip/4792f67cb2290baa507a278c99cdb0e42496ced6",
+    "sha256": "ce871a87af6b9be4eaa193a809a19afe7c45a783005417795fe943243efc7ff2",
+    "extractTo": ".",
+    "marker": "imgui-vr-helper-4792f67cb2290baa507a278c99cdb0e42496ced6/api/ImGuiVRHelperClientSDK.h"
+  },
+  {
+    "file": "commonlib-v12.1.0.zip",
+    "url": "https://github.com/alandtse/CommonLibSSE-NG/releases/download/v12.1.0/commonlibsse-ng-prebuilt-v12.1.0-all-msvc-cmake.zip",
+    "sha256": "c2e73e3abcf5731755c877b1698000e45617f41e7628b55fef654496e93edbe9",
+    "extractTo": "commonlib",
+    "marker": "commonlib/commonlibsse-ng-prebuilt-v12.1.0-all-msvc-cmake/lib/CommonLibSSE.lib"
+  },
+  {
+    "file": "spdlog-source.zip",
+    "url": "https://github.com/gabime/spdlog/archive/refs/tags/v1.17.0.zip",
+    "sha256": "b11912a82d149792fef33fabd0503b13d54aeac25c1464755461d4108ea71fc2",
+    "extractTo": ".",
+    "marker": "spdlog-1.17.0/CMakeLists.txt"
+  },
+  {
+    "file": "fmt-source.zip",
+    "url": "https://github.com/fmtlib/fmt/archive/refs/tags/12.2.0.zip",
+    "sha256": "8bc0dfbeccc1ba96dc9c0f9bf0bbc95f3c7a35308122618638c5755f389e5e72",
+    "extractTo": ".",
+    "marker": "fmt-12.2.0/CMakeLists.txt"
+  },
+  {
+    "file": "json.hpp",
+    "url": "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/single_include/nlohmann/json.hpp",
+    "sha256": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63",
+    "marker": "json.hpp"
+  }
+]

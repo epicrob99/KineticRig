@@ -1,0 +1,20 @@
+; Copy to 90-Personal.ini in the same Rigs folder to enable.
+[Profile]
+Format=1
+Priority=90
+Body=UBE
+Actor=NPC
+Armor=None
+; MinWeight=20
+; MaxWeight=100
+; Race=00UBE_*
+; RacePlugin=UBE_AllRace.esp
+; Faction=MyOutfit.esp|000810
+
+[Tune Chest.*]
+Motion=0.60 | 0.80
+DampingRatio=1.02
+
+[Tune Chest.Center]
+ClearShapes=1
+Sphere=0,0,0,2.2 | 0,0,0,3.1

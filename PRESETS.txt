@@ -1,0 +1,53 @@
+Kinetic Rig 0.9.6  |  Presets and automatic rules
+
+1. Install a preset
+
+Place Kinetic Rig Format=1 INI files under
+Data/SKSE/Plugins/KineticRig/Presets/
+
+Subfolders are scanned when a game loads. Save Preset writes to Presets/Custom/.
+In MO2, create a separate personal mod and start its folder tree at SKSE/.
+The FOMOD includes four base presets and 48 Motion choices. Adding a file
+makes it available to the menu and rules. It changes only actors assigned
+to it. Use a unique folder and filename to keep your changes on upgrade.
+
+2. Apply a preset automatically
+
+For a player preset named Personal/Walk.ini, create this file
+Data/SKSE/Plugins/KineticRig/Assignments/90-MyRules.ini
+
+Put this line in it
+Preset = Personal/Walk.ini | Ref:0x14
+
+To try a bundled preset instead, use
+Preset = Motion/Realistic/B-D.ini | Ref:0x14
+
+Choose one of those lines. Clothes and no torso armor use the individual
+preset by default. Armor rules and conditional When rows can override it.
+For menu-only setup, choose Load Preset and Save preview for player.
+
+Automatic rules read top-level INIs in Assignments/ only. Load rules
+selects a single file instead of the automatic set, even on the next game
+load. Choose Use automatic rules to return. Clear player default and Revert
+preview if you want to see the player assignment take effect.
+
+3. Refresh and check
+
+Use Kinetic Rig / Physics / Reload presets and resume gameplay, or load
+a save. Files must be visible to the running game through the mod manager.
+The Preset preview page also offers Rescan files.
+
+Look beside the SKSE log for KineticRig.log. Search for [WARN] and winner.
+A reference beats a base, then class, then faction. Equal-priority rules
+use the last matching line in alphabetical file order. The last matching
+When wins after armor and player selection. Use the entire relative path
+when several folders share a filename. An ambiguous short name with no
+exact match is skipped. If two mods provide the very same virtual file,
+check the mod manager for the winner. Kinetic Rig sees only the visible copy.
+
+Steady and TavernStaff are examples under Data/KineticRig/Examples/.
+They do nothing there. Copy only the files you want into a personal mod.
+Steady's SKSE tree includes a player assignment. TavernStaff uses the
+Skyrim inn server faction and an optional Immersive Wenches faction.
+Assignments/Examples/Conditions.ini runs only when selected with Load rules.
+See PROFILES.md for the full rule syntax.
