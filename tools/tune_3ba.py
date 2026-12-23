@@ -14,7 +14,7 @@ REGIONS = {"Breasts": ("Chest.Base", "Chest.Center", "Chest.Tip"),
            "Thighs": ("Legs.Thigh",), "Calves": ("Legs.Calf",),
            "SOSTNG": ("Addon.Proximal", "Addon.Middle", "Addon.Distal", "Addon.Secondary")}
 # Preserve each group's authored inertia at level four. Sag uses skeleton units.
-EXTRA = {"Legs.Thigh": (.30, .18), "Legs.Calf": (.23, .10),
+EXTRA = {"Legs.Thigh": (.54, .18), "Legs.Calf": (.44, .10),
          "Addon.Proximal": (.23, .015), "Addon.Middle": (.28, .022),
          "Addon.Distal": (.32, .030), "Addon.Secondary": (.40, .09)}
 BOUNCE = (1.75, 1.50, 1.25, 1., .80, .60, .40)
@@ -57,9 +57,12 @@ def response(group, level, override=None):
     # The soft base joint reaches its downward rotation stop under load.
     down = {"Chest.Base": 1.84, "Chest.Center": 2.32, "Chest.Tip": 2.1}.get(group, 2.75) if family=="Soft" else 2.75
     spin = row[15:]
+    # Increase acceleration response without scaling gravity or contact. The
+    # soft hip profiles already approach their travel stops near 2 Hz.
+    inertia = (1.1 if level < 3 else 1.35) if group == "Hips" else 1
     return [f"FrequencyHz={fmt(hz)}", f"DampingRatio={fmt(damp)}",
             f"LinearGain={fmt(gain)}", f"Quadratic={fmt(curve)}",
-            "Inertia=1", "DriveSmoothingMs=0", f"VelocityDrag={row[12]}",
+            f"Inertia={inertia}", "DriveSmoothingMs=0", f"VelocityDrag={row[12]}",
             f"SagScale={row[13]}", f"SagTrimRange={row[14]}", f"Motion={low} | {high}",
             f"AngularHz={fmt(spin[:3])}", f"AngularDampingRatio={fmt(spin[3:6])}",
             f"RotationGain={fmt(spin[6:9])}", f"AngularQuadratic={fmt(spin[9:12])}",
@@ -103,24 +106,41 @@ def generate(stage):
     tree = ET.parse(xml)
     ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
     steps = ET.SubElement(tree.getroot(), "installSteps", order="Explicit")
-    first = ET.SubElement(steps, "installStep", name="Motion setup")
+    first = ET.SubElement(steps, "installStep", name="Installation mode")
     groups = ET.SubElement(first, "optionalFileGroups", order="Explicit")
     group = ET.SubElement(groups, "group", name="Choose a setup", type="SelectExactlyOne")
     options = ET.SubElement(group, "plugins", order="Explicit")
-    for custom in (False, True):
-        option = ET.SubElement(options, "plugin", name="Custom" if custom else "Accept defaults")
-        summary = ("Choose gravity and bounciness separately for breasts, butt, belly, thighs, calves and SOS/TNG."
-                   if custom else "Medium jiggle for every region (level 4 of 7). Medium breast gravity and no added gravity elsewhere. Skip the tuning pages.")
-        ET.SubElement(option, "description").text = summary + " You can customize the defaults in game with SKSE Menu Framework 3 under Kinetic Rig > Motion sliders." + (
-            "\n\nIncludes the menu fix and 48 Motion presets. Put your preset INIs in Data/SKSE/Plugins/KineticRig/Presets/ (subfolders allowed). "
-            "For automatic use, put matching rule INIs directly in Data/SKSE/Plugins/KineticRig/Assignments/. "
-            "Reload presets after changes. See Data/KineticRig/PRESETS.txt for examples and KineticRig.log for conflicts and winners.")
+    shortcuts=[]
+    for mode, title in (("defaults", "Accept defaults"),
+                        ("upgrade", "Translate 0.9.5 / 0.9.6 tuning"), ("custom", "Custom")):
+        option = ET.SubElement(options, "plugin", name=title)
+        custom=mode=="custom"
+        summary = {
+            "defaults": "Install the full mod with Medium jiggle, Medium breast gravity and no added gravity elsewhere.",
+            "upgrade": (
+                "Install the full 0.9.9 mod with Medium defaults. On first launch, convert saved jiggle percentages "
+                "to approximate the old movement. Other settings carry over. If you previously chose custom installer levels, "
+                "use Custom and reselect them for a closer match. Reselect your integration on the last screen.\n\n"
+                "Back up SKSE/Plugins/KineticRig.ini before updating. In MO2 choose Merge into the same mod. "
+                "If your manager removes the file, restore it at that path before launching. "
+                "The game needs the file to read your values."),
+            "custom": "Choose gravity and bounciness separately for breasts, butt, belly, thighs, calves and SOS/TNG. "
+                      "For an upgrade, preserve SKSE/Plugins/KineticRig.ini and choose your previous levels."
+        }[mode]
+        ET.SubElement(option, "description").text = summary + (
+            "\n\nAll options convert older settings automatically and keep versioned 0.9.7 settings. "
+            "Menu edits save to SKSE/Plugins/KineticRig/User.ini. Use SKSE Menu Framework 3 under Kinetic Rig > Motion sliders."
+            "\n\nIncludes 48 Motion presets. Import saved NBCPP data via Preset preview > Import NBCPP without either external physics plugin. For optional CBPC text import, keep cbp.dll disabled and open Preset preview > Import CBPC. "
+            "See Data/KineticRig/CBPC-IMPORT.md. Put native preset INIs in Data/SKSE/Plugins/KineticRig/Presets/ (subfolders allowed). "
+            "Put matching rules directly in Data/SKSE/Plugins/KineticRig/Assignments/.")
+        files=ET.SubElement(option,"files")
+        ET.SubElement(files,"folder",source="core",destination="")
         if not custom:
-            defaults = ET.SubElement(option, "files")
+            shortcuts.append(files)
         flags = ET.SubElement(option, "conditionFlags")
-        ET.SubElement(flags, "flag", name="MotionSetup").text = "custom" if custom else "defaults"
+        ET.SubElement(flags, "flag", name="MotionSetup").text = mode
         ET.SubElement(ET.SubElement(option, "typeDescriptor"), "type",
-                      name="Optional" if custom else "Recommended")
+                      name="Recommended" if mode=="defaults" else "Optional")
     for gravity, page in [(True, "Gravity by size"), (False, "Bounciness")]:
         step = ET.SubElement(steps, "installStep", name=page)
         visible = ET.SubElement(step, "visible", operator="And")
@@ -170,7 +190,8 @@ def generate(stage):
                 ET.SubElement(ET.SubElement(plugin, "files"), "folder", source=key, destination="")
                 if index==default:
                     # The shortcut and the recommended custom choices share the exact files.
-                    ET.SubElement(defaults, "folder", source=key, destination="", priority="10")
+                    for files in shortcuts:
+                        ET.SubElement(files, "folder", source=key, destination="", priority="10")
                 ET.SubElement(ET.SubElement(plugin, "typeDescriptor"), "type",
                               name="Recommended" if index==default else "Optional")
     step = ET.SubElement(steps, "installStep", name="Native 3BA Integration")
@@ -180,7 +201,7 @@ def generate(stage):
     choices = [
         ("Standard physics only", "Keep existing body scripts. Choose this without CBBE 3BA 2.48 or SKSE Menu Framework 3. The original 3BA switch scripts cannot control Kinetic Rig.", None),
         ("Native 3BA Integration", "Replace 3BA MCM with Kinetic Rig / Native 3BA. Requires 3BBB.esp from 3BA 2.48 and SKSE Menu Framework 3. Detect OBody automatically. Allow these scripts to win conflicts. Back up your save first.", 0),
-        ("Native 3BA + OBody Collision Physics Fix", "Choose this with 3BA With Obody Collision Physics Fix 0.0.2. Includes native controls and forces the SMP reset after handoffs even if OBody is not detected. Use after 3BA and the fix. Requires SKSE Menu Framework 3. Back up your save first.", 1),
+        ("Native 3BA + OBody Collision Physics Fix", "Choose this with 3BA With Obody Collision Physics Fix 0.0.2. Includes native controls and requests the SMP reset after collision armor changes even if OBody is not detected. Use after 3BA and the fix. Requires SKSE Menu Framework 3. Back up your save first.", 1),
     ]
     for name, desc, force in choices:
         plugin = ET.SubElement(options, "plugin", name=name)
@@ -204,7 +225,7 @@ def generate(stage):
 
 
 def presets(stage):
-    # Indexed on both installer routes. No assignment is created.
+    # Indexed on every installer route. No assignment is created.
     root = stage/"core/SKSE/Plugins/KineticRig/Presets/Motion"
     weights = dict(A=.1, B=.4, C=.7, D=1.)
     for name, family in (("VerySoft", "Soft"), ("Realistic", "Realistic"), ("Elasticity", "Elastic")):

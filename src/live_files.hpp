@@ -2,6 +2,8 @@
 #include <cstdio>
 #include "preset_menu.hpp"
 #include "assignments.hpp"
+#include "cbpc.hpp"
+#include "migrate.hpp"
 #include <fstream>
 #include <sstream>
 
@@ -31,6 +33,7 @@ inline std::string presetText(const Library::Native* source,SliderSettings value
     std::ostringstream out;
     out<<"; Kinetic Rig motion preset\n[Profile]\nFormat=1\nPriority="<<(source?source->priority:30)<<"\n";
     if(source){
+        if(source->shapeSteps)out<<"ShapeSteps="<<source->shapeSteps<<"\n";
         for(auto& [key,value]:source->when)if(key!="preset")out<<key<<"="<<value<<"\n";
         for(auto& group:source->sections){
             out<<"\n["<<(group.tune?"Tune ":"Group ")<<group.pattern<<"]\n";
@@ -42,16 +45,21 @@ inline std::string presetText(const Library::Native* source,SliderSettings value
             for(auto& [key,value]:group.values)out<<key<<"="<<value<<"\n";
         }
     }
-    out<<"\n[Sliders]\n";
+    out<<"\n[Sliders]\nTuningVersion="<<tuningVersion<<"\n";
     values.fields([&](const std::string& key,int n,int,int){out<<key<<"="<<n<<"\n";});
     return out.str();
 }
 
+enum class Transfer { none,inspect,presets,activate,disable };
 struct FileRequest {
     bool rules=false;
     std::string path;
     std::optional<SliderSettings> snapshot;
     std::string source;
+    cbpc::Action action=cbpc::Action::none;
+    std::vector<cbpc::Part> parts;
+    Transfer transfer=Transfer::none;
+    std::shared_ptr<const migration::Plan> plan;
     std::string saveNew(const std::filesystem::path& root,const Library& lib){
         namespace fs=std::filesystem;
         auto base=findPreset(lib,source);
@@ -114,7 +122,7 @@ struct FileRequest {
             }
             staged.warnings.insert(staged.warnings.end(),errors.begin(),errors.end());
             if(path.find_first_of(";#")!=path.npos||path.starts_with(' '))return "Rename the rules file to remove INI delimiters or leading spaces.";
-            if(persist&&!persist(path))return "Cannot save the rules selection to KineticRig.ini.";
+            if(persist&&!persist(path))return "Cannot save the rules selection to KineticRig/User.ini.";
             staged.rulesFile=path;
             active=std::move(replacement);
         }else{
@@ -140,6 +148,12 @@ struct FileBrowser {
     bool browsing=false,rules=false,waiting=false,saving=false;
     std::array<char,65> name{};
     std::string fallback;
+    bool importing=false,transferring=false;
+    std::shared_ptr<const migration::Plan> plan;
+    std::string regionalFile,migrationResult;
+    cbpc::Review review;
+    std::string activeAttachments;
+    bool dynamicHair=false;
     FileRequest request;
     void navigate(const std::filesystem::path& root,std::string next){
         namespace fs=std::filesystem;
@@ -183,6 +197,89 @@ struct FileBrowser {
             return true;
         }
         if(waiting){text("Checking file on game thread. Resume if paused.");return true;}
+        if(transferring){
+            auto run=[&](Transfer action){
+                request={};request.transfer=action;request.plan=plan;waiting=true;
+            };
+            text("One-time import / NBCPP data only");
+            text("Copy Presets, UserPresets and saved JSON files into");
+            text("SKSE/Plugins/KineticRig/Import/NBCPP. No DLLs needed.");
+            text("Includes 60 stock choices. Uses installed motion as the baseline.");
+            if(!migrationResult.empty())text(migrationResult);
+            if(!regionalFile.empty()){
+                text("Active with automatic rules: "+regionalFile);
+                if(ui.small("Disable imported rules")){run(Transfer::disable);return true;}
+            }
+            if(ui.small("Scan saved data")){plan.reset();run(Transfer::inspect);return true;}
+            if(plan){
+                text(plan->summary);
+                text("Use smp_lab.py separately for FSMP files. See the import guide.");
+                for(size_t i=0;i<std::min<size_t>(plan->notes.size(),4);++i)
+                    text(plan->notes[i].substr(0,78));
+                if(ui.small("Save presets only")){run(Transfer::presets);return true;}
+                if(plan->rows){
+                    if(selectedRules.empty()){
+                        text("Replaces the active imported rules. Keeps earlier files.");
+                        if(ui.small("Save presets and activate assignments")){run(Transfer::activate);return true;}
+                    }else text("Choose Use automatic rules before activating assignments.");
+                }
+            }
+            if(ui.small("Cancel")){transferring=false;plan.reset();request={};}
+            return true;
+        }
+        if(importing){
+            using A=cbpc::Action;
+            auto run=[&](A action){
+                request={};request.action=action;waiting=true;
+                if(action==A::scan||action==A::folder)review={};
+                if(action==A::body)request.parts=review.body;
+                if(action==A::attachments)request.parts=review.attachments;
+            };
+            text("Import CBPC motion  /  text files only");
+            text("Keep cbp.dll disabled. Original files stay unchanged.");
+            if(ui.small("Scan SKSE/Plugins")){run(A::scan);return true;}
+            ui.sameLine(0,-1);
+            if(ui.small("Scan KineticRig/Import")){run(A::folder);return true;}
+            if(ui.small("Cancel")){importing=false;review={};return true;}
+            if(!activeAttachments.empty()){
+                text("Active attachments / "+activeAttachments);
+                if(ui.small("Disable imported attachments")){run(A::disable);return true;}
+            }
+            if(review.summary.empty()){
+                text("Scan installed CBPConfig and CBPCMasterConfig files");
+                text("or put one set in SKSE/Plugins/KineticRig/Import.");
+                text("For Shape Physics, put one profile per region in Import.");
+                return true;
+            }
+            text(review.summary);
+            text("Spring approximation. Skips collision shapes and conditional files.");
+            text("Later filenames win duplicates. See KineticRig.log.");
+            if(review.attachments.empty()){
+                text("No hair or gear mappings found. Check CBPCMasterConfig");
+                text("and matching CBPConfig files. SMP XML needs its own engine.");
+            }
+            if(!review.body.empty()){
+                text("Body  /  choose groups for a new player preset");
+                for(auto& part:review.body)ui.check(part.label.c_str(),&part.selected);
+                if(ui.small("Import and preview body")){run(A::body);return true;}
+            }
+            if(!review.attachments.empty()){
+                text("Hair, clothing, accessories and equipment");
+                text("Choose up to 64 nodes. Leave SMP-controlled items unchecked.");
+                text("Enabling replaces the previous attachment selection.");
+                if(dynamicHair)text("Dynamic Hair Physics detected. Hair stays with it.");
+                if(std::ranges::any_of(review.attachments,[](auto& p){return p.label.starts_with("Equipment / ");})){
+                    if(ui.small("Select all equipment"))
+                        for(auto& p:review.attachments)if(p.label.starts_with("Equipment / "))p.selected=true;
+                }
+                for(auto& part:review.attachments){
+                    if(dynamicHair&&part.label.starts_with("Hair / "))continue;
+                    ui.check(part.label.c_str(),&part.selected);
+                }
+                if(ui.small("Enable selected attachments")){run(A::attachments);return true;}
+            }
+            return true;
+        }
         if(saving){
             text("Save motion preset under Presets/Custom/");
             text("Includes all twelve regional sliders and the three Physics motion sliders.");
@@ -203,10 +300,15 @@ struct FileBrowser {
             if(ui.small("Save Preset")){name.fill(0);saving=true;return true;}
             ui.sameLine(0,-1);
             if(ui.small("Load rules")){rules=true;navigate(root,"");return true;}
+            if(ui.small("Import NBCPP")){transferring=true;plan.reset();return true;}
+            ui.sameLine(0,-1);
+            if(ui.check&&ui.small("Import CBPC")){importing=true;review={};return true;}
             if(!selectedRules.empty()){
                 ui.sameLine(0,-1);
                 if(ui.small("Use automatic rules")){rules=true;queue("");return true;}
             }
+            if(!migrationResult.empty())text(migrationResult);
+            if(!regionalFile.empty())text("Regional rules / "+regionalFile+(selectedRules.empty()?"":" (suspended)"));
             text("Rules  /  "+(selectedRules.empty()?"Automatic":selectedRules));
             if(!fallback.empty())text(fallback);
             else if(!selectedRules.empty())text("Saved across sessions. Rules take priority over the saved player default.");
@@ -237,7 +339,7 @@ struct FileBrowser {
 template<class Save>
 void drawRegions(MenuPage& page,RegionalDefaults& defaults,Save save,bool preview=false){
     if(!page.slider){
-        page.print("Missing igSliderInt. Update SKSE Menu Framework or edit [Regions] in KineticRig.ini.",nullptr);
+        page.print("Missing igSliderInt. Update SKSE Menu Framework or edit [Regions] in KineticRig/User.ini.",nullptr);
         return;
     }
     page.print(preview?"Player preview - keep edits with Save Preset":"Regional defaults - saved automatically",nullptr);

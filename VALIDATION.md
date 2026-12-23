@@ -1,4 +1,65 @@
-# Kinetic Rig 0.9.6 verification
+# Kinetic Rig 0.9.9 verification
+
+## 0.9.9 experimental features
+
+Run tests/himbo.py with a local MO2 mods path. The host checks rebuild both weight variants, the HIMBO SOS and Vanilla references, verify 11 helpers and their inverse bind transforms, and compare skin, packed vertex and partition weights, vertex attributes and triangle topology. These are local inputs. No third-party mesh belongs in the distributed installer.
+
+The --regional suite adds unweighted, partially weighted and fully weighted male skins, contacts and release, body-size blend endpoints, keyword and morph ranges, player scene membership, XML map precedence and regional editor save/remove checks. tests/smp_lab.py checks inherited XML parameters, per-actor tweaks, static anchors and XML output. It uses the supplied example if available.
+
+Live checks are still required for actual mesh placement and seams, player and NPC movement, layered outfits, RaceMenu interface exchange, OStim thread membership, FSMP swaps and soft reset, GT Ultra temporary skin and rollback, interaction with other mods, VR, game reload, performance and MO2 output. Use a disposable profile and save. See [test instructions](PHYSICS-099.md).
+
+## Arm contact regression
+
+The local XP32 female skeleton places each hand about 16 units along forearm Z and each middle finger base about 7 units along hand Z. The 3BA hand skin transforms confirm this direction. With hand weight above 0.35, 21 of 644 sampled hand vertices per side fell inside the old capsule and 222 inside the corrected capsule on both local weight meshes. This measures bind-space alignment only.
+
+Run `checks.exe --walk` from the project root. The rotated-pose test keeps the wrist or elbow away from the receiver. It reproduces a miss with the earlier geometry and checks displacement and release with the shipped profiles for both arms, the same actor and another actor, 3BA, UBE and BHUNP, at 30, 60 and 120 FPS. It runs scalar and accelerated solves. Verify the two menu counters, unintentional resting contacts, GRIP reach, mesh deformation and actual animations separately in Skyrim.
+
+## Standalone regional import
+
+Run the Release checks executable with --regional from the project root. The host fixture exercises all 60 stock presets, both menu steps, a user override, export twice without replacement, fresh loading without import or stock data, filter exclusions, conditional and direct priorities, weight blending, independent left and right gains, contact radii, player preview, heavy armor, disable, malformed JSON and selection replacement. The optional archive test in tests/compat_archives.py compares generated files from the supplied 0.1.7.0 archive against the bundled data.
+
+In a separate MO2 profile, test an imported player, two NPCs with different combinations and a bystander. Compare movement and contacts in clothes and heavy armor, after an SMP handoff and after loading a new save. Confirm generated output remains visible after removing the input copy. Check Disable imported rules and a second import. Native tests do not establish visual equivalence, real save behavior or file redirection.
+
+## Integrated update and personal settings
+
+The FOMOD test checks all three setup choices. Translate 0.9.5 / 0.9.6 tuning installs the full core and all 12 recommended motion files. Every route installs Defaults.ini, offers Native 3BA integration and excludes User.ini and the legacy KineticRig.ini.
+
+The native tests cover sparse overrides, changes to defaults, version detection per file, one-time conversion, backups, empty selection resets and removal of the legacy file. Simulated SKSE startup exercises successful registration, failed registration, an unavailable user path and old, current and newer settings. Live MO2 and Vortex installation, virtual file redirects and Skyrim playback still require in-game testing.
+
+## Equipment, size, scene transitions and upgrades
+
+The optional host tests below use local inputs outside the distributed files. Run from the project root after a Release build.
+
+* `python tests/compat_archives.py build/native099/Release/checks.exe` reads the supplied archives. All 47 CBPC Equipment Physics 1.3.0 placements produced motion and settled in Loose and Tight at 30, 60 and 120 FPS. The player-only maps produced no NPC bindings. Both player and NPC maps were checked. Shape Physics 1.2.0 supplied 1,630 text profiles, tested as 412 non-overlapping selections. The scan, conversion and native INI reader accepted all selections. The test also checks the controller identifiers in both Shape scripts and the six OStim event names in GT Softbody 3.40.
+* `python tests/fit.py D:/MO2/mods build/bhunp build/native099/Release/checks.exe` samples local body meshes and TRI deltas. At a fixed weight, chest drive percentages on the test 3BA mesh were 0 for BreastsGone and both BreastFlatness variants, 28 for BreastsSmall, 97 for the base, 119 for Breasts and 123 for BreastsNewSH. UBE measured 45 and the two BHUNP bodies 123. These are measurements of specific builds. The algorithm assumes standard model axes and torso height. It falls back to authored settings if the required bands are missing.
+* `python tests/upgrade.py` requires the archived 0.9.5 and 0.9.6 release bundles, matching local rig libraries, CMake and Visual Studio. It builds the same slider-aware replay driver against each release's headers and library. It merges a complete 0.9.9 installation over the old one, runs migration twice, removes the original INI from the test installation and compares the results at 30, 60 and 120 FPS. Both Medium and custom cases use the 2 Hz input described below. The test requires byte-identical breast and abdomen translations and rotations at three actor weights. Hip, front thigh, rear calf and pooled SOS/TNG helper RMS translation must each stay within 5% of the old replay. This tolerance applies to those test cases only.
+
+Live testing remains necessary. Check weapon draw and sheath with the actual XPMSSE placements, a mixed Shape and GT scene, GT's optional NPC replacement body, player and NPC-only OStim transitions, and OBody swaps while keeping weight unchanged. Compare with the same scene and OStim thread count before updating. The disappearance report has no confirmed root cause. No third-party runtime or game was launched for these tests.
+
+## CBPC import and attachment checks
+
+Run `checks.exe --import` from the project root. The fixture drives the menu callbacks, scans split files, checks duplicate handling and weight interpolation, saves and reopens a body preset and verifies that repeated imports keep both files. It tests hair, skirt and earring selection with body motion turned off, checks sex and Dynamic Hair Physics exclusions and rejects invalid values and an edited structural target. The solver replay drives each attachment for two seconds and checks bounded motion and settling at 30, 60 and 120 FPS. The packaging script runs this fixture. Use `checks.exe --import "path/to/SKSE/Plugins"` for a read-only scan of a local preset with output in a temporary installation.
+
+The bridge tests cover an occupied slot at each end of the biped range, multi-slot masks and existing 3BA armor. Live verification still needs the affected items. Equip and remove each item with the selection enabled, check the player counts, change outfits, switch 3BA modes, reload a save and disable imports. Verify that conflicting equipment stays worn and that group changes alone leave SMP running. The fixture does not exercise an actual Skyrim scene graph, equipment manager or SMP engine.
+
+## Slider conversion
+
+The version belongs under [Tuning] in personal settings and [Sliders] in a snapshot. The reader treats missing versions, 0.9.5 and 0.9.6 as the previous scale. New files use TuningVersion=0.9.7. Defaults.ini does not supply the version for personal settings. Global and snapshot percentages are absolute alternatives and never multiply each other.
+
+For a matching installer level, divide butt jiggle by the new inertia multiplier (1.1 at levels 1–3 or 1.35 at levels 4–7). For thighs, calves and SOS/TNG, multiply by 0.0906, 0.0878 and 0.58 respectively. The latter factors use the old to new vertical RMS ratio at 60 FPS. SOS/TNG pools all seven helpers because they share one slider. Results round to the nearest whole percent, with a minimum of 1 for positive inputs. Zero remains off. Different frequencies, armor presets, custom rig coefficients and individual helpers can differ.
+
+## Regional response in 0.9.7
+
+The slider replay in tests/tuning.py uses the installed Medium settings and the same capture path as the plugin. It drives a 0.65-unit vertical sine wave at 2 Hz for six seconds followed by three seconds at rest. The figures below are RMS translation in skeleton units from seconds three through five at 60 FPS. The 3BA actor has weight 50, upright axes, no contacts and no added gravity on these regions. The 0.9.6 comparison uses the same replay with the previous installer files.
+
+| Region | 0.9.6 at 100% | 0.9.7 at 100% | 0.9.6 at 200% | 0.9.7 at 200% |
+| --- | ---: | ---: | ---: | ---: |
+| Butt | 0.1179 | 0.1582 | 0.2320 | 0.3098 |
+| Abdomen | 0.3354 | 0.3354 | 0.6666 | 0.6666 |
+| Front thigh | 0.0051 | 0.0568 | 0.0103 | 0.1137 |
+| Rear calf | 0.0024 | 0.0271 | 0.0048 | 0.0542 |
+
+At 30, 60 and 120 FPS the test checks 0%, 50%, 100%, 150% and 200%, increasing response on all four regions and seven optional helpers, settling and identical chest output while the other sliders change. These figures describe bone motion under a specific input. Actual visible motion depends on animations, mesh weights and equipment. The older reference fit below predates the hip retuning.
 
 ## 0.9.6 startup and installer
 
@@ -86,7 +147,7 @@ Upright breast rest positions at Small and Medium were within 0.001 skeleton uni
 
 ## Package tests
 
-The installer test reads the packaged XML, evaluates both setup flags, checks the tuning pages and verifies the optional integration on both routes. Accept defaults installs the exact same 12 files as the recommended Custom choices. At 60 Hz the resulting pose files match byte for byte. A separate replay selects Disabled for SOS/TNG with maximum gravity and checks that no helper remains active. Legacy 13-slider presets still load. A partially specified SOS/TNG slider pair fails validation. These checks run outside the actual MO2 and Vortex interfaces.
+The installer test reads the packaged XML, evaluates all three setup choices, checks the tuning pages and verifies the optional integration on every installation route. Accept defaults installs the exact same 12 files as the recommended Custom choices. At 60 Hz the resulting pose files match byte for byte. A separate replay selects Disabled for SOS/TNG with maximum gravity and checks that no helper remains active. Legacy 13-slider presets still load. A partially specified SOS/TNG slider pair fails validation. These checks run outside the actual MO2 and Vortex interfaces.
 
 The package script checks the FOMOD schema, required files and binary hashes. It tests all 35 size and jiggle pairs per region, giving 210 regional checks across six regions. Breast, butt and belly use three actor weights. The extra trace covers a thigh, a calf and seven linked add-on helpers. The no-gravity motion test verifies decreasing pooled displacement from level 1 to 7. Separate mixed installations run at 30, 60 and 120 Hz. The tests cover rotation caps, mirrored yaw, gravity ordering, preset precedence, all 48 bundled style and weight paths, and matching group bindings across 3BA, UBE, BHUNP and Generic. The main motion trace uses 3BA. Other rigs are checked for shared settings on present groups and unchanged unrelated groups. The contact and 180-degree turn suite runs on the base files and three selected configurations, including both extremes. These are host regressions. They do not test headset or game compatibility.
 

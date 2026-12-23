@@ -2,8 +2,41 @@
 #include "engine.hpp"
 #include <cstring>
 namespace kr {
+// Compare both sides of the chest with the sternum and upper abdomen in
+// unposed BodySlide coordinates. Average the front 12 samples per band to
+// reduce sensitivity to tessellation. Missing bands mean no size adjustment.
+struct ChestMeasure {
+    struct Band {
+        std::array<float,12> front{};
+        unsigned count=0;
+        void add(float y){
+            if(count<front.size())front[count++]=y;
+            else if(y>front[0]){
+                front[0]=y;
+            }else return;
+            if(count==front.size())std::iter_swap(front.begin(),std::min_element(front.begin(),front.end()));
+        }
+        float mean() const {float sum=0;for(auto y:front)sum+=y;return sum/front.size();}
+    } left,right,center,ribs;
+    void add(float x,float y,float z){
+        if(!(y>0&&y<35&&std::abs(x)<11))return;
+        if(z>83&&z<88&&std::abs(x)<4)ribs.add(y);
+        if(z<=90||z>=107||!std::isfinite(z))return;
+        if(std::abs(x)<2)center.add(y);
+        else (x<0?left:right).add(y);
+    }
+    int percent() const {
+        for(auto band:{&left,&right,&center,&ribs})if(band->count<12)return -1;
+        float side=(left.mean()+right.mean())*.5f;
+        float depth=side-std::lerp(ribs.mean(),center.mean(),.45f);
+        if(depth<=.45f)return 0;
+        if(depth<1.7f)return std::max(1,int(std::round((depth-.45f)*80)));
+        return std::min(125,100+int(std::round((depth-1.7f)*15)));
+    }
+};
 inline std::string bodyMesh(std::string shape,unsigned count){
     auto name=lower(shape);
+    if(name=="himbo"||name.starts_with("himbo - body")||name.starts_with("himbo body"))return "himbo";
     if(name=="3ba"||name.starts_with("cbbe 3ba"))return "3ba";
     if(name.starts_with("bhunp"))return "bhunp";
     if(name=="ube"||name.starts_with("ube body"))return "ube";

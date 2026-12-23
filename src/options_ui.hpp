@@ -64,10 +64,10 @@ struct MenuPage {
             }
         };
         auto body=[&](const char* label,const wchar_t* key,std::string& value){
-            const char* choices[]={"Auto","3BA","UBE","BHUNP","Generic",value.c_str()};
+            const char* choices[]={"Auto","3BA","UBE","BHUNP","Generic","HIMBO",value.c_str()};
             int selection=0;
-            while(selection<5&&lower(choices[selection])!=value)++selection;
-            if(combo(label,&selection,choices,selection==5?6:5,-1)&&selection>=0&&selection<5){
+            while(selection<6&&lower(choices[selection])!=value)++selection;
+            if(combo(label,&selection,choices,selection==6?7:6,-1)&&selection>=0&&selection<6){
                 value=lower(choices[selection]);
                 write(key,std::wstring(value.begin(),value.end()),L"Bodies");
             }

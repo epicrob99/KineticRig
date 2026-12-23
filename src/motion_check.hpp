@@ -1,4 +1,6 @@
 #pragma once
+#include "engine.hpp"
+#include <unordered_map>
 #include <algorithm>
 #include <cstdint>
 #include <atomic>
@@ -49,6 +51,12 @@ struct MotionCheck {
     int frames=0,fresh=0,held=0,missing=0,resets=0;
     int candidates=0,writes=0,nonzero=0,checked=0,replaced=0,worldMoved=0;
     float peak=0,worldPeak=0;
+    struct Region {
+        int writes=0;
+        float travel2=0;
+    };
+    std::array<Region,RegionalDefaults::names.size()> regions{};
+    std::unordered_map<unsigned,Q> firstOffset;
     void begin(Clock::time_point now,bool test){
         *this={};start=now;preview=test;
     }
@@ -58,6 +66,32 @@ struct MotionCheck {
         if(!(seconds>0&&seconds<3))return 0;
         float envelope=std::min({1.f,seconds*4,(3-seconds)*4});
         return 3.5f*envelope*std::sin(seconds*12.56637061f);
+    }
+    static float drive(int region,float pulse){
+        // Preserve the chest test. Limit the input on softer single joints.
+        constexpr std::array scale{1.f,.4f,.4f,1.f,1.f,.2f};
+        static_assert(scale.size()==RegionalDefaults::names.size());
+        return unsigned(region)<scale.size()?pulse*scale[region]:0.f;
+    }
+    void measure(int region,unsigned token,Q offset){
+        if(unsigned(region)>=regions.size())return;
+        // Measure each binding from its own first write so a fixed sag or
+        // left/right rest difference cannot masquerade as movement.
+        const auto& first=firstOffset.try_emplace(token,offset).first->second;
+        float x=offset.x-first.x,y=offset.y-first.y,z=offset.z-first.z;
+        auto& r=regions[region];
+        ++r.writes;
+        r.travel2=std::max(r.travel2,x*x+y*y+z*z);
+    }
+    std::string travel()const{
+        std::string text="Player travel";
+        for(size_t i=0;i<regions.size();++i){
+            if(i%3==0)text+='\n';
+            const auto& r=regions[i];
+            text+=std::format("{} {}  ",RegionalDefaults::names[i],
+                r.writes?std::format("{:.3f}",std::sqrt(r.travel2)):"--");
+        }
+        return text;
     }
     void applied(float distance2,float world2){
         ++writes;

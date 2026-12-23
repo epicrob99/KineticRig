@@ -1,8 +1,85 @@
-# Kinetic Rig 0.9.6
+# Kinetic Rig 0.9.9
 
 Kinetic Rig is licensed under the [GNU General Public License version 3](LICENSE) (GPL-3.0-only). Third-party components retain their own licenses. See [third-party notices](licenses/).
 
-Install **KineticRig-0.9.6-FOMOD.zip**. The installer includes the menu fix, 48 Motion presets and optional Native 3BA compatibility choices. Disable older Kinetic Rig DLL patches and the separate Motion preset pack after preserving any personal edits. The [preset guide](PRESETS.txt) covers setup and conflict warnings.
+## 0.9.9 experimental release
+
+Open **Preset preview → Regional editor** to give the player, nearby NPCs or groups independent motion and contact settings. Use **Inspect player physics** or **Inspect target physics** to see the regional assignments and active bones.
+
+HIMBO now has a native physics profile and a local weight generator. The release also adds optional RaceMenu filters, size-based blends, OStim participant rules, GT Ultra preview, an FSMP XML tool and per-actor file maps. Read the [0.9.9 setup and limitations](PHYSICS-099.md) before enabling these features. This build still needs live testing. It includes no user meshes, NBCPP plugin or CBPC runtime.
+
+Upgrading from 0.9.8 or 0.9.8.1? Install the complete 0.9.9 FOMOD, disable the previous contact hotfix and keep your personal output. Reimport saved NBCPP data to generate the new filters.
+
+## Testing hand and forearm contact
+
+The stock hand and forearm capsules now follow the XP32 bones toward the knuckles and wrist. Previously the wrist could miss even when the palm was visibly touching a breast. This affects all regions that receive arm contacts.
+
+1. Test in third person with an unarmored character, **Contact strength** at 100% and a positive **Contact range**. Use a pose that brings the palm to the chest. The motion test alone does not create a touch.
+2. Compare **Breast receivers** and **Breast contact frames** on the main Kinetic Rig page before and after the pose. Receivers counts active breast bones with contact shapes and positive strength. Zero means to check the body rig, armor, NoCollision, range and SMP/SBP ownership.
+3. Contact frames counts fresh frames with a detected overlap on an applied breast bone. Compare the change during the pose. The NPC count combines nearby NPCs. Other sources can also register a hit. The counters reset when the active rigs are cleared. An increase without visible motion warrants checking the mesh weights and other animation or physics plugins.
+
+The supplied arm shapes approximate palms and forearms. They do not track individual fingertips or add collision against scenery. The three-bone profiles still exclude same-actor breast-to-breast contact.
+
+## Regional presets and one-time migration
+
+Open **Kinetic Rig → Preset preview → Import NBCPP → Scan saved data**. The full installer includes 60 stock choices. To migrate personal data, first copy your saved files to **SKSE/Plugins/KineticRig/Import/NBCPP/**. Choose **Save presets only** or **Save presets and activate assignments**. Neither NBCPP nor CBPC is required. Disable both plugins. See [regional presets](REGIONAL-PRESETS.md) for file layout, limitations and rollback.
+
+Upgrading from 0.9.7? Preserve User.ini, assignments, personal presets and your previous installer choices. Install the full 0.9.9 FOMOD. The tuning format remains 0.9.7, so versioned sliders keep their scale.
+
+## Upgrade from 0.9.5 or 0.9.6
+
+Install **KineticRig-0.9.9-FOMOD.zip** as one complete mod. Kinetic Rig translates your saved sliders on the first successful launch. You don't need a separate update mod.
+
+1. **Back up the active `SKSE/Plugins/KineticRig.ini` before updating.** Include any personal presets, rules and imports. In MO2 check Overwrite and any configured output folder for the winning files.
+2. Choose **Translate 0.9.5 / 0.9.6 tuning** for Medium installer defaults. If you used different bounciness or gravity levels, choose **Custom** and reselect those levels for the closest match. Both routes convert your saved sliders. Reselect your Native 3BA option on the last screen.
+3. In MO2 choose **Merge** into the existing mod. If Vortex or another manager removes the old INI during replacement, restore it at the original path before starting Skyrim. The plugin can only translate settings it can read.
+4. Launch once and check `SKSE/Plugins/KineticRig/User.ini` for `TuningVersion=0.9.7` under `[Tuning]`. Future edits go there. Keep this file and your personal presets when updating. The original INI stays intact.
+
+### Why are my slider numbers lower?
+
+0.9.7 produces more movement at the same percentage. For example, at Medium, **129% butt jiggle becomes 96%** and **178% thigh jiggle becomes 16%**. The goal is similar movement. Legs have different spring behavior, so the match varies by animation. Breast and belly settings, gravity, damping and contact strength carry over unchanged. Zero stays off.
+
+| Saved 100% jiggle | Converted value |
+| --- | ---: |
+| Butt, installer levels 1–3 | 91% |
+| Butt, installer levels 4–7 | 74% |
+| Thighs | 9% |
+| Calves | 9% |
+| SOS/TNG | 58% |
+
+The plugin treats missing versions as old tuning. If you already tuned an **unversioned 0.9.7 preview**, put `TuningVersion=0.9.7` under `[Tuning]` in that settings file before launch. For a preview preset, put the same key under `[Sliders]`. Existing unversioned personal settings are backed up as `User.ini.pre-0.9.7` before conversion. Saved presets convert in memory and the original files stay intact.
+
+## New installations and future updates
+
+Choose **Accept defaults** for Medium jiggle and Medium breast gravity, or **Custom** to choose each region. All routes install the full mod. On a fresh install the sliders use the new response at 100%.
+
+The installer supplies `SKSE/Plugins/KineticRig/Defaults.ini`. The game reads those defaults, then any old `SKSE/Plugins/KineticRig.ini`, then `SKSE/Plugins/KineticRig/User.ini`. No installer option ships either personal file. Keep the folder where your mod manager saves new files enabled. See the [preset guide](PRESETS.txt) for rules and conflict warnings.
+
+## Does character weight affect physics?
+
+Yes. A profile with two values uses the first at Skyrim weight 0 and the second at 100. Weight 50 uses the midpoint. Equal endpoints and single values stay constant. The default breast profile goes from Realistic B to C, so weight already affects it. Two characters of the same weight can have very different shapes.
+
+For a separate size adjustment, turn on **Physics → Adapt breast motion to mesh**. The player readout shows the percentage applied to the tuned motion input. This optional setting starts off to preserve existing tuning. It also works on NPCs, and it follows updated body meshes after a morph. Flat measurements pause breast motion and breast contacts. Small chests receive less drive and larger ones can receive up to 125%. Other regions keep their existing settings.
+
+This estimate uses visible 3BA, BHUNP and UBE body vertices in standard BodySlide coordinates. It compares both sides of the chest with the center and rib cage. Unusual proportions or custom meshes can give inaccurate estimates. Missing or unreadable geometry falls back to the installed response. The option is independent of **MeshFit** and does not modify saved presets. Turn it off to restore the original response.
+
+## Import CBPC presets, hair and gear
+
+Open **SKSE Menu Framework → Kinetic Rig → Preset preview → Import CBPC**. Keep **cbp.dll disabled**. Scan your CBPC text files, then preview a body preset or enable selected hair, clothing, accessory and equipment nodes. For **CBPC Equipment Physics**, use **Select all equipment** to select its installed placements. See [CBPC import and missing motion](CBPC-IMPORT.md) for setup, Shape Physics profile import and rollback.
+
+## Shape Physics, GT Softbody and OStim
+
+**Physics → Shape Physics / GT SMP detection** starts on. With hdtSMP64 loaded, Kinetic Rig yields body motion per actor when it identifies a GT Softbody mesh or scene armor, or a supported Shape Physics SMP controller. The player notice and handoff count show when this happens. Native 3BA keeps its own group choices for 3BA controllers. Imported equipment remains independent. GT Softbody is separate from the existing SBP renderer integration.
+
+Keep the other mod's SMP requirements and meshes installed. This detection uses visible nodes and known equipment, so a custom controller or inactive XML can give the wrong result. Check the Shape Physics MCM and Kinetic Rig player status. Leave options that require the CBPC runtime off, including the Shape Physics temporary CBPC-to-SMP switch during OStim. The optional [Shape profile importer](CBPC-IMPORT.md) creates a static preset.
+
+On OStim starts, scene changes and ends, Kinetic Rig discards queued poses and waits 350 ms before rebuilding the tracked skeletons. This covers player and NPC threads and briefly pauses Kinetic Rig for all tracked actors. The guard never equips, removes, hides or moves an actor. If an NPC still disappears, record the scene, whether the whole actor or only the body vanished, and whether GT special NPC bodies were enabled. Compare the same scene with GT's special NPC body switch off. Include KineticRig.log with the report.
+
+## Stronger lower-body motion in 0.9.7
+
+Install the full FOMOD to get the new profiles. If you previously turned everything up to 200%, start **Butt, Thighs and Calves at 100%** on the Motion sliders page. Keep the breast settings you already like. Thighs respond more strongly than calves, and the optional SOS/TNG helpers have more travel within their existing limits. The breast and abdomen settings are unchanged.
+
+Try **Physics → Test player motion for 3 seconds**, then resume play for four seconds. The new **Player travel** readout covers all six regions. A dash pair means the plugin recorded no successful pose writes for that region. See [motion diagnostics](MOTION-PREVIEW.md#report-missing-movement) if a region stays still.
 
 ## Choose a setup
 
@@ -12,7 +89,7 @@ After installation, open **SKSE Menu Framework → Kinetic Rig → Motion slider
 
 ## SOS and TNG compatibility
 
-The full installer includes a helper-only motion profile for compatible attached adult NPC meshes. **Physics → Inspect SOS/TNG target** reports the targeted NPC's slot 52 armor, skin references and helper ownership. See [the troubleshooting guide](SOS-TNG.md) for missing meshes, TNG's own repair command and how to disable overlapping motion.
+The full installer includes a helper-only motion profile for compatible attached adult NPC meshes. **Physics → Inspect target physics** reports the targeted NPC's slot 52 armor, skin references and helper ownership. See [the troubleshooting guide](SOS-TNG.md) for missing meshes, TNG's own repair command and how to disable overlapping motion.
 
 ## Load presets and rules in game
 
@@ -26,9 +103,9 @@ Search **KineticRig.log** beside the SKSE log for **[WARN]** and **winner**. The
 
 When GRIP.dll is loaded, Kinetic Rig reads GRIP.ini at game load and on **Reload presets**. It follows the Touch setting FirstPersonArm. Auto uses first-person arms unless ImprovedCameraSE.dll, EnhancedCamera.dll or IFPV.dll is loaded. FirstPerson uses the separate arms in first person. Body and Both keep the body skeleton to avoid duplicate contacts. Third person always uses the body. Missing, hidden or invalid hand and forearm poses fall back to the corresponding body bone.
 
-With GRIP events enabled, a touch or grab extends the player's stock hand capsules to the configured HandOffset, up to 10 units. Both hands use the same reach because the event names alone do not identify a hand. Release and touch end restore normal reach. The camera selection also works with GRIP events disabled. Custom capsules with different geometry stay unchanged. Kinetic Rig still respects armor and physics ownership. It cannot drive nodes currently delegated to SMP or SBP.
+With GRIP events enabled, a touch or grab extends the player's stock hand capsules when HandOffset exceeds their normal 7-unit reach, up to 10 units. Both hands use the same reach because the event names alone do not identify a hand. Release and touch end restore normal reach. The camera selection also works with GRIP events disabled. Custom capsules with different geometry stay unchanged. Kinetic Rig still respects armor and physics ownership. It cannot drive nodes currently delegated to SMP or SBP.
 
-To disable the integration, add the following optional section to SKSE/Plugins/KineticRig.ini. Use Enabled=1 and MatchPalm=0 to keep the camera fix alone. Click **Reload presets** after changing either INI.
+To disable the integration, add the following optional section to SKSE/Plugins/KineticRig/User.ini. Use Enabled=1 and MatchPalm=0 to keep the camera fix alone. Click **Reload presets** after changing either INI.
 
 ```ini
 [GRIP]
@@ -38,13 +115,13 @@ MatchPalm=0
 
 For testing, use a nearby NPC in clothes with Kinetic Rig motion enabled. Open Physics and check the GRIP line. In standard first person expect up to four redirected sources. In third person expect zero. With GRIP's default controls, hold Left Alt empty-handed, reach toward the NPC, then let go. Compare first and third person. Check the GRIP line in KineticRig.log for the camera policy. If problems persist, report camera mod, view, GRIP settings, active physics owner and whether the failure is a missed touch, a pose issue or a crash.
 
-Kinetic Rig is a standalone CPU secondary motion and collision plugin for Skyrim. The installer includes original CBBE 3BA, UBE and BHUNP rig definitions, collision shapes and armor adjustments. The CBPC configuration importer has been removed. No legacy presets or conversion step are required. This project began after earlier work in the same workspace and has not undergone formal clean-room review.
+Kinetic Rig is a standalone CPU secondary motion and collision plugin for Skyrim. The installer includes original CBBE 3BA, UBE, BHUNP and HIMBO rig definitions, collision shapes and armor adjustments. Importing settings is optional. This project began after earlier work in the same workspace and has not undergone formal clean-room review.
 
 ## Installation and upgrade
 
 1. Keep your matching SKSE, Address Library, Visual C++ x64 runtime, skeleton, body meshes, body scripts and chosen SMP setup. Keep mod dependencies required by those scripts. Use a test MO2 profile for the alpha.
-2. Disable CBPC. Kinetic Rig refuses to start while cbp.dll is present. Preset-only mods for that plugin have no effect on Kinetic Rig. Leave any files supplied by the body mods in place.
-3. Replace the previous Kinetic Rig installation with KineticRig-0.9.6-FOMOD.zip. Save any personal INI changes in a separate higher-priority mod first. Choose **Replace** in MO2 so a previous script cannot survive a merge. Check the virtual Data directory for the new KineticRig.ini and **Scripts/KineticRigNative.pex**. The core installs one script. The optional native 3BA choices install five additional scripts. Check MO2 Overwrite for stale files.
+2. Disable CBPC. Kinetic Rig refuses to start while cbp.dll is present. Keep any text files you want to import and leave files supplied by the body mods in place.
+3. Choose the installation mode described above. Back up personal files before replacing an existing installation. Disable older DLL patches and check the virtual Data directory for **SKSE/Plugins/KineticRig/Defaults.ini** and **Scripts/KineticRigNative.pex**. The core installs one script. The optional native 3BA choices install five additional scripts.
    **Native 3BA Integration** is optional on the last screen. For CBBE 3BA 2.48 and the OBody collision fix, select **Native 3BA + OBody Collision Physics Fix**. Place Kinetic Rig after both mods in the MO2 left pane. See the [native installation and rollback guide](NATIVE-3BA.md) before upgrading a save. Original CBPC callers outside this integration still need a port, including BHUNP switching.
 4. Start with automatic body selection. For a UBE player on a custom race, set Player=UBE in the [Bodies] section if detection chooses 3BA. Player and NPC selection are independent. See [PROFILES.md](PROFILES.md) for tuning and BHUNP selection.
 5. With SKSE Menu Framework 3 installed, open **Kinetic Rig / Physics**. Check the detected CPU instruction set, active rig files and player body. The counters distinguish cached switches from full bindings. KineticRig.log beside skse64.log contains profile diagnostics. Set LogProfiles=1 for NPC details.
@@ -69,15 +146,15 @@ If the entry is absent, check KineticRig.log beside the SKSEVR log. Look for `VR
 
 ## Shared motion setup
 
-Custom opens Gravity by size and Bounciness. Each screen lists breasts, butt, belly, thighs, calves and SOS/TNG. The SOS/TNG choice requires a compatible attachment. Choosing Disabled on Bounciness leaves those bones to another mod, regardless of gravity. These choices follow the available groups on female rigs, including 3BA, UBE, BHUNP and Generic. Generic has a single breast bone per side and hips. Missing regions are skipped. Size is a manual preference. It does not measure a BodySlide preset. Kinetic Rig still fits contact geometry separately.
+Custom opens Gravity by size and Bounciness. Each screen lists breasts, butt, belly, thighs, calves and SOS/TNG. The SOS/TNG choice requires a compatible attachment. Choosing Disabled on Bounciness leaves those bones to another mod, regardless of gravity. These choices follow the available groups on female rigs, including 3BA, UBE, BHUNP and Generic. Generic has a single breast bone per side and hips. Missing regions are skipped. The installer size choice is manual. The optional in-game breast adjustment and contact geometry fitting run independently.
 
 | Area | Recommended gravity | Recommended jiggle | Motion style |
 | --- | --- | --- | --- |
 | Breasts | Medium | 4 Medium | Realistic, B at weight 0 and C at weight 100, Add Gravity |
 | Butt | Off | 4 Medium | Blend |
 | Belly | Off | 4 Medium | Elastic, big |
-| Thighs | Off | 4 Medium | Standard thigh response |
-| Calves | Off | 4 Medium | Standard calf response |
+| Thighs | Off | 4 Medium | Softer spring with more follow-through |
+| Calves | Off | 4 Medium | Quicker spring with shorter travel |
 | SOS/TNG | Off | 4 Medium | Standard helper response |
 
 Off removes the additional downward pull and leaves jiggle active. Small approximates the reduced breast gravity option. Medium targets the standard gravity option. Large and Extra large increase that load by 18% and 36%. The extra sizes and butt and belly gravity are Kinetic Rig extensions. Gravity response varies with the selected motion, pose and travel limits.
@@ -112,13 +189,13 @@ Install SKSE Menu Framework 3 separately for the in-game controls. Kinetic Rig c
 |---|---|
 | Physics | Pause, scheduling, actor limits, budget, SBP, motion, damping, contact strength and motion test |
 | Motion sliders | Six pairs of jiggliness (bounciness) and gravity controls, plus reset and menu timing |
-| Preset preview | Adjust six regions, load or save presets, choose rules, run a motion test or rescan files |
+| Preset preview | Import CBPC motion, adjust six regions, load or save presets, choose rules, run a motion test or rescan files |
 | Rig options | Player and NPC body, logging, distances, visibility, skipped updates, mesh fitting, contacts, chain behavior and armor slots |
 | Safeguards | Rotation history, length and rotation limits, reset thresholds, recovery and delayed pose rejection |
 
-Adjust a control and resume play. The engine uses the new setting on its next eligible update. Global settings are saved in SKSE/Plugins/KineticRig.ini. File previews are temporary until explicitly saved. If saving fails, a warning appears and the live setting still takes effect. Preset files, actor assignments and armor rule tables remain editable separately. Use **Reload presets** after editing those files.
+Adjust a control and resume play. The engine uses the new setting on its next eligible update. Global settings are saved in SKSE/Plugins/KineticRig/User.ini. File previews are temporary until explicitly saved. If saving fails, a warning appears and the live setting still takes effect. Preset files, actor assignments and armor rule tables remain editable separately. Use **Reload presets** after editing those files.
 
-### Updating an existing 0.9.5 installation
+### Updating an existing installation
 
 Back up personal settings, then replace the previous installation with the full FOMOD and disable the old menu patch. Keep the same Native 3BA choice for an existing save. Restart Skyrim and look for **Motion sliders** under **Kinetic Rig**. In KineticRig.log the registration message should contain **Motion sliders=true**.
 
@@ -152,7 +229,7 @@ Open **Kinetic Rig / Safeguards** to adjust motion during turns, chest segment l
 | Light | Firm | Medium |
 | Clothes or no torso item | Individual | Individual |
 
-Choose **Replace** on upgrade. Old 40-Clothes, 40-Light and 40-Heavy rig files can override the new tuning. Keep personal adjustments in a separate MO2 mod.
+When moving from a release older than 0.9.5, use a full installation. Old 40-Clothes, 40-Light and 40-Heavy rig files can override the new tuning. Keep personal adjustments in a separate MO2 mod.
 
 To target armor from a particular plugin, equip it, highlight a file in **Preset preview** and use **Copy armor rule**. Paste the result into your active rules file and rescan. See [the armor example](MOTION-PREVIEW.md#assign-a-preset-to-an-armor-from-a-specific-mod). Kinetic Rig checks slot 32 by default. It recognizes medium armor and revealing items by configured keywords or item overrides. Untagged armor counts as covered. Off applies to Kinetic Rig only. To customize the table, add an INI beside Assignments/00-Armor.ini and select **Reload presets**. See [Armor rules](PROFILES.md#armor-rules) for examples and how to correct individual outfits.
 
@@ -186,7 +263,7 @@ Open **Kinetic Rig / Physics** after the player is visible. Check the body label
 
 ## Native configuration
 
-Kinetic Rig reads SKSE/Plugins/KineticRig.ini, numbered INIs in SKSE/Plugins/KineticRig/Rigs and assignment INIs in SKSE/Plugins/KineticRig/Assignments. Old Kinetic Rig Profiles files, previous main INI sections and third-party physics presets are ignored. Recreate personal settings in the new format. Each body defines explicit bone groups, response rates, damping, displacement limits and geometry. A shared file supplies animated hands and forearms. Assignments/00-Armor.ini defines the equipment rules.
+Kinetic Rig reads the layered settings described above, numbered INIs in SKSE/Plugins/KineticRig/Rigs and assignment INIs in SKSE/Plugins/KineticRig/Assignments. Old Kinetic Rig Profiles files and previous main INI sections are ignored. CBPC text is read only on request. Each body defines explicit bone groups, response rates, damping, displacement limits and geometry. A shared file supplies animated hands and forearms. Assignments/00-Armor.ini defines the equipment rules.
 
 KineticRigNative provides actor and node switches, combined motion and contact mixing, editable sphere and capsule slots, actor rebinding, rig reload and a release string. See [SCRIPT-AUDIT.md](SCRIPT-AUDIT.md) for the integration guide and limitations.
 

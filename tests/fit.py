@@ -2,9 +2,10 @@
 from pathlib import Path
 import io, struct, sys, tempfile, subprocess
 mods, bhunp = map(Path,sys.argv[1:3])
+checks = sys.argv[3] if len(sys.argv)>3 else 'build/Release/checks.exe'
 base = mods/'CBBE 3BA/meshes/actors/character/character assets'
 
-def morph():
+def morph(slider='Breasts'):
     f=io.BytesIO((base/'femalebody.tri').read_bytes())
     def name(): return f.read(f.read(1)[0]).decode()
     assert f.read(4)==b'PIRT'
@@ -14,11 +15,11 @@ def morph():
         title=name()
         scale,count=struct.unpack('<fH',f.read(6))
         data=f.read(count*8)
-        if title=='Breasts':
+        if title==slider:
             return {i:(x*scale,y*scale,z*scale) for i,x,y,z in struct.iter_unpack('<Hhhh',data)}
     raise ValueError('TRI variation missing')
 
-def sample(path,body,out,deltas=None):
+def sample(path,body,out,deltas=None,measure=None,label=''):
     f=io.BytesIO(path.read_bytes())
     def read(fmt):return struct.unpack('<'+fmt,f.read(struct.calcsize('<'+fmt)))[0]
     def text(fmt):return f.read(read(fmt)).strip(b'\0').decode()
@@ -43,6 +44,13 @@ def sample(path,body,out,deltas=None):
     shape=names[struct.unpack_from('<I',blocks[kinds.index('BSTriShape')])[0]]
     ins,skin,part=blocks[idx-2:idx+1]
     _,size,stride=struct.unpack_from('<III',part)
+    if measure:
+        print(label,size//stride,file=measure)
+        for v in range(size//stride):
+            pos=struct.unpack_from('<fff',part,20+v*stride)
+            if deltas and v in deltas:pos=[a+b for a,b in zip(pos,deltas[v])]
+            print(*pos,file=measure)
+        return
     count=struct.unpack_from('<I',ins,12)[0]
     print(body,shape,size//stride,count,file=out)
     j=57
@@ -72,4 +80,16 @@ with tempfile.TemporaryDirectory() as temp:
         sample(next((mods/'UBE 2.0').rglob('UBE SE 2.0 Release Body.nif')),'ube',out)
         sample(base/'femalebody_1.nif','3ba',out)
         sample(base/'femalebody_1.nif','3ba',out,morph())
-    subprocess.run(['build/Release/checks.exe','--fit',data],check=True)
+    subprocess.run([checks,'--fit',data],check=True)
+    with data.open('w') as out:
+        for ver in (3,4):
+            sample(bhunp/f'BHUNP 3BBB Advanced Ver {ver}.nif','bhunp',None,measure=out,label=f'BHUNP{ver}')
+        sample(next((mods/'UBE 2.0').rglob('UBE SE 2.0 Release Body.nif')),'ube',None,measure=out,label='UBE')
+        for title in ('Base','BreastsGone','BreastFlatness','BreastFlatness2','BreastsSmall','Breasts','BreastsNewSH'):
+            sample(base/'femalebody_1.nif','3ba',None,{} if title=='Base' else morph(title),out,title)
+    output=subprocess.check_output([checks,'--size',data],text=True)
+    print(output)
+    values={k:int(v) for k,v in (row.split() for row in output.splitlines())}
+    assert all(values[k]==0 for k in ('BreastsGone','BreastFlatness','BreastFlatness2'))
+    assert 0<values['BreastsSmall']<values['Base']<values['Breasts']<=125
+    assert all(0<values[k]<=125 for k in ('BHUNP3','BHUNP4','UBE','BreastsNewSH'))

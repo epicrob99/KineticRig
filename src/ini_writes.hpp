@@ -1,11 +1,18 @@
 #pragma once
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <string>
 
 namespace kr {
+inline std::filesystem::path userIni(const std::filesystem::path& plugins){
+    return plugins/"KineticRig"/"User.ini";
+}
+// Publish only after successful SKSE registration. Loading is read-only.
+bool migrateSettings(const std::filesystem::path& plugins);
 // UI callbacks only copy the latest value. The existing timer submits a
 // batch after a quiet interval, without holding the simulation's mutex.
 class PendingSettings {

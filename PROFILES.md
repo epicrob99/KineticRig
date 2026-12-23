@@ -1,8 +1,8 @@
-# Kinetic Rig 0.9.6 tuning guide
+# Kinetic Rig 0.9.9 tuning guide
 
 ## Installation layout
 
-Use SKSE/Plugins/KineticRig.ini for global settings, SKSE/Plugins/KineticRig/Rigs/NN-Name.ini for physics definitions and SKSE/Plugins/KineticRig/Assignments/*.ini for actor assignments. NN is exactly two digits. Save files as UTF-8. The previous Profiles folder and unnumbered rig definitions are ignored. No CBPC preset files are needed.
+Use SKSE/Plugins/KineticRig/User.ini for global settings, SKSE/Plugins/KineticRig/Rigs/NN-Name.ini for physics definitions and SKSE/Plugins/KineticRig/Assignments/*.ini for actor assignments. NN is exactly two digits. Save files as UTF-8. The previous Profiles folder and unnumbered rig definitions are ignored. No CBPC preset files are needed.
 
 * 00-Contact.ini supplies hands and forearms for all actors.
 * 10-3BA.ini, 10-UBE.ini and 10-BHUNP.ini define the complete female motion groups and local contact geometry for each body.
@@ -21,16 +21,16 @@ A full relative preset path takes precedence over a short alias. Case variants o
 
 ## Saved files
 
-Use **Save Preset** for a new Presets/Custom INI containing [Profile], an optional copy of the previewed preset sections, and [Sliders]. New snapshots have 15 integer fields, each present once. Existing 13-field snapshots may omit both SOSTNG keys. The six Jiggle fields take 0–200, the six Gravity fields take -1–200, BreastMotion and ContactStrength take 0–150 and BreastDamping takes 50–250. Saved settings apply to a matching actor once, replacing global factors.
+Use **Save Preset** for a new Presets/Custom INI containing [Profile], an optional copy of the previewed preset sections, and [Sliders]. New snapshots have `TuningVersion=0.9.7` under `[Sliders]` plus 15 integer fields, each present once. Unversioned, 0.9.5 and 0.9.6 snapshots use the [slider conversion](README.md#why-are-my-slider-numbers-lower) in memory. Format=1 still describes the preset structure. Existing 13-field snapshots may omit both SOSTNG keys. The six Jiggle fields take 0–200, the six Gravity fields take -1–200, BreastMotion and ContactStrength take 0–150 and BreastDamping takes 50–250. Saved settings apply to a matching actor once, replacing global factors.
 
-**Load rules** saves the Assignments-relative path under [Rules] File in KineticRig.ini and restores that file on reload. A selected rules file replaces all top-level rules for as long as it remains selected. Edit that file directly or choose **Use automatic rules** before following examples that add files to the top-level Assignments directory. [The preview guide](MOTION-PREVIEW.md) covers the armor rule clipboard and the fallback for an invalid selection.
+**Load rules** saves the Assignments-relative path under [Rules] File in KineticRig/User.ini and restores that file on reload. A selected rules file replaces all top-level rules for as long as it remains selected. Edit that file directly or choose **Use automatic rules** before following examples that add files to the top-level Assignments directory. [The preview guide](MOTION-PREVIEW.md) covers the armor rule clipboard and the fallback for an invalid selection.
 
-## Main INI
+## User settings
 
-The SKSE Menu Framework interface updates the running simulation directly and saves the values to SKSE/Plugins/KineticRig.ini. It is optional. To edit the INI without the framework, close the game first.
+The SKSE Menu Framework interface updates the running simulation directly and saves the values to SKSE/Plugins/KineticRig/User.ini. It is optional. To edit the INI without the framework, close the game first. If creating User.ini by hand for current sliders, include `TuningVersion=0.9.7` under `[Tuning]`. Missing versions are treated as old values. The version in Defaults.ini applies only to factory settings.
 
 * **Physics** controls pause, scheduling, limits, budget, SBP and motion tuning. Select a running mode to resume. Budget and SBP limits appear when the corresponding option is active.
-* **Rig options** controls the player and NPC body, diagnostics, simulation distances, visibility, detail, contacts, chain behavior, mesh fitting and armor slots. The standard body choices are Auto, 3BA, UBE, BHUNP and Generic. An existing custom body label is preserved until you select another. Set a new custom label in the INI. Raising the full-detail range can also raise the medium range. Select an additional armor slot before clearing the last selected one.
+* **Rig options** controls the player and NPC body, diagnostics, simulation distances, visibility, detail, contacts, chain behavior, mesh fitting and armor slots. The standard body choices are Auto, 3BA, UBE, BHUNP, Generic and HIMBO. An existing custom body label is preserved until you select another. Set a new custom label in the INI. Raising the full-detail range can also raise the medium range. Select an additional armor slot before clearing the last selected one.
 * **Motion sliders** shows six rows of jiggliness and gravity controls. **Preset preview** includes the same settings below its two file browsers. See [file selection and When conditions](MOTION-PREVIEW.md#try-conditional-rules). In [Regions], append Jiggle or Gravity to Breast, Butt, Abdomen, Thighs, Calves or SOSTNG. For example, ThighsJiggle=120 and ThighsGravity=60 set 120 percent motion input and 60 percent gravity.
 * **Safeguards** controls all six protections. Animation resets have separate distance and angle thresholds.
 
@@ -45,7 +45,7 @@ Changes affect newly captured jobs. If the game is paused, resume play to see th
 
 ### Safeguards
 
-Use **Kinetic Rig / Safeguards** in SKSE Menu Framework or edit [Safeguards] in KineticRig.ini and reload presets. Changes in the menu apply to new jobs. Set an option to zero to turn it off. The engine always rejects invalid transforms and resets motion after a teleport of more than 64 game units.
+Use **Kinetic Rig / Safeguards** in SKSE Menu Framework or edit [Safeguards] in KineticRig/User.ini and reload presets. Changes in the menu apply to new jobs. Set an option to zero to turn it off. The engine always rejects invalid transforms and resets motion after a teleport of more than 64 game units.
 
 | Key | Default | Effect |
 |---|---:|---|
@@ -92,7 +92,7 @@ For manual BHUNP testing, use Player=BHUNP. Setting NPC=BHUNP affects every NPC.
 
 ## Mesh fitting and distance settings
 
-The following keys go in [Population] in KineticRig.ini. Replacing an old main INI is recommended. If you retain settings from 0.3.0, make sure the new body files are installed and winning conflicts.
+The following keys go in [Population] in KineticRig/User.ini. Copy only the settings you want to override from Defaults.ini. If you retain settings from 0.3.0, make sure the new body files are installed and winning conflicts.
 
 | Key | Default | Meaning |
 |---|---:|---|
@@ -126,7 +126,7 @@ The first action on a row is for covered items. The second is for revealing item
     ArmorRule = Medium  | Off, Firm.ini
     ArmorRule = Heavy   | Off, Firm.ini
 
-**Individual** uses the actor's reference, NPC base, class or faction preset. **Default** bypasses that assignment and uses ordinary body settings. **Off** stops all Kinetic Rig motion and contact response for the wearer, including script-added targets. Animated contact sources can still touch other actors. This setting leaves SBP, SMP and other plugins unchanged. You can substitute any preset file, including your own. A missing table row falls back to Individual. Invalid rows are logged and skipped.
+**Individual** uses the actor's reference, NPC base, class or faction preset. **Default** bypasses that assignment and uses ordinary body settings. **Off** stops body motion and contact response for the wearer, including script-added targets. [Imported attachments](CBPC-IMPORT.md) remain independent. Animated contact sources can still touch other actors. This setting leaves SBP, SMP and other plugins unchanged. You can substitute any preset file, including your own. A missing table row falls back to Individual. Invalid rows are logged and skipped.
 
 Skyrim supplies clothing, light and heavy types. Medium armor is a Kinetic Rig category. The default file recognizes ArmorMedium and MediumArmor keywords. It also recognizes twelve revealing keywords used by the installed OSL Aroused and Advanced Nudity Detection plugins. Matches use the actual keywords on the worn ARMO record, including keywords added at runtime. Unmarked items count as covered. Mesh cuts or texture transparency alone are not detected.
 

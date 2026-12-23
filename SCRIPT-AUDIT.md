@@ -1,6 +1,6 @@
-# Body script integration in 0.9.6
+# Body script integration in 0.9.9
 
-The [native 3BA guide](NATIVE-3BA.md) describes the current optional adapters. The original audit below describes the earlier unadapted scripts and explains why the integration exists. The core API retains KineticRigNative and now reports 0.9.6. The optional bridge registers KineticRig3BA. Neither mode registers CBPCPluginScript. The direct Kinetic Rig API remains available independently of the optional scripts.
+The [native 3BA guide](NATIVE-3BA.md) describes the current optional adapters. The original audit below describes the earlier unadapted scripts and explains why the integration exists. The core API retains KineticRigNative and now reports 0.9.9. The optional bridge registers KineticRig3BA. Neither mode registers CBPCPluginScript. The direct Kinetic Rig API remains available independently of the optional scripts.
 
 ## Historical audit of 0.9.2
 

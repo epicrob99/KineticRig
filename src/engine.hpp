@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <iosfwd>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 namespace kr {
+inline constexpr std::string_view tuningVersion="0.9.7";
 struct alignas(16) Q {float x=0,y=0,z=0,w=0;};
 #include "layout.inc"
 static_assert(sizeof(Body)==35*16 && sizeof(Shape)==112 && sizeof(History)==224);
@@ -25,6 +27,14 @@ struct Rule {
 };
 enum class ArmorTier { none,clothes,light,medium,heavy };
 inline constexpr std::array<const char*,5> armorNames{"none","clothes","light","medium","heavy"};
+inline constexpr std::array<std::string_view,7> regionNames{"breasts","butt","belly","legs","genitals","hands","pelvic"};
+inline unsigned himboBit(std::string_view name){
+    constexpr std::string_view nodes[]={"NPC L Breast","NPC R Breast","NPC Belly","NPC L Butt","NPC R Butt",
+        "NPC L FrontThigh","NPC R FrontThigh","NPC L RearThigh","NPC R RearThigh",
+        "NPC L RearCalf [LrClf]","NPC R RearCalf [RrClf]"};
+    for(unsigned i=0;i<std::size(nodes);++i)if(nodes[i]==name)return 1u<<i;
+    return 0;
+}
 struct ActorInfo {
     bool female,player;float weight;int armor;
     std::string race;
@@ -34,9 +44,19 @@ struct ActorInfo {
     bool revealing=false,motionOff=false;
     std::string individual;
     unsigned addonMask=0;
+    bool teammate=false,unique=false,allowRegions=true;
+    std::array<std::string,regionNames.size()> regional{};
+    uint32_t raceID=0;
+    std::string raceName;
+    unsigned himboMask=0;
+    std::set<uint32_t> keywords;
+    std::map<std::string,float> morphs;
+    std::array<float,regionNames.size()> sizes{-1,-1,-1,-1,-1,-1,-1};
+    bool inScene=false,playerScene=false;
 };
 struct Blend {std::string key;float value=0;};
 std::string lower(std::string);
+bool glob(std::string_view pattern,std::string_view name);
 struct MotionMask {
     std::set<std::string> stopped;
     bool set(std::string name,bool running){
@@ -121,10 +141,17 @@ struct Library : RigOptions {
         std::vector<Section> sections;
         std::optional<SliderSettings> sliders;
         bool selectable=false;
+        int shapeSteps=0;
+        float blend(float weight,float size)const{
+            if(!shapeSteps||!(size>=0))return weight;
+            return std::round(std::clamp(size,0.f,1.f)*shapeSteps)/shapeSteps;
+        }
         bool matches(const ActorInfo&) const;
     };
     std::vector<Native> profiles;
-    std::string playerPreset,rulesFile;
+    std::string playerPreset,rulesFile,attachmentFile,regionalFile;
+    bool physicsEnabled=true,gripEnabled=true,matchPalm=true;
+    int breastMotion=100,breastDamping=100,contactStrength=100;
     std::vector<std::string> warnings;
     // Nonfatal overrides must not invalidate a selected rules file.
     std::vector<std::string> conflicts;
@@ -134,9 +161,10 @@ struct Library : RigOptions {
     int combatCount=actorLimit,normalCount=actorLimit;
     SafetySettings safety;
     bool async=true,adaptive=false;
-    bool dynamicBudget=true,sbpAuto=true;
+    bool dynamicBudget=true,sbpAuto=true,adaptChest=false,smpAuto=true;
     int targetFPS=60,mainBudgetUs=1500,sbpNPCs=0,sbpRange=480;
     void loadSettings(const std::filesystem::path& plugins);
+    void readSettings(std::istream& ini);
     void load(const std::filesystem::path& plugins);
     std::vector<Rule> bind(const ActorInfo&,const Options&) const;
 };

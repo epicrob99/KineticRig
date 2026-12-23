@@ -25,6 +25,21 @@ def run(fixture, case):
         (scripts / "KineticRigNative.pex").touch()
     plugins = Path("Data/SKSE/Plugins")
     plugins.mkdir(parents=True)
+    legacy=plugins/"KineticRig.ini"
+    user=plugins/"KineticRig/User.ini"
+    user.parent.mkdir()
+    defaults=user.with_name("Defaults.ini")
+    defaults.write_bytes(b"[Regions]\nButtJiggle=100\n")
+    previous=b"[Regions]\r\nButtJiggle=159\r\n[Import]\r\nAttachments=80-CBPC-005.ini\r\n"
+    if case in ("legacy","migrated","reject-messages","readonly-user"):
+        legacy.write_bytes(previous)
+    if case=="migrated":
+        user.write_bytes(b"[Regions]\nButtJiggle=83\n")
+    if case in ("current","future"):
+        stamped=b"[Tuning]\nTuningVersion="+(b"0.9.7" if case=="current" else b"0.9.8")+b"\n[Regions]\nButtJiggle=83\n"
+        user.write_bytes(stamped)
+    if case=="readonly-user":
+        user.mkdir()
     if case == "cbp":
         (plugins / "cbp.dll").touch()
     # Only the format/runtime prefix is read during load. No game relocations.
@@ -75,13 +90,30 @@ def run(fixture, case):
     load.argtypes = [c.POINTER(SKSE)]
     load.restype = c.c_bool
     success = load(c.byref(skse))
-    expected = case in ("normal", "blocked", "both-blocked")
+    expected = case in ("normal", "blocked", "both-blocked","legacy","migrated","readonly-user","current","future")
     print(case, success, registered, flush=True)
     calls = ["papyrus", "messages"] if expected or case == "reject-messages" else []
     if case == "reject-papyrus":
         calls = ["papyrus"]
     if success != (expected or case == "reject-messages") or registered != calls:
         raise RuntimeError("Unexpected load or registration result")
+    assert defaults.read_bytes()==b"[Regions]\nButtJiggle=100\n"
+    if legacy.exists():
+        assert legacy.read_bytes()==previous
+    if case=="legacy":
+        assert "ButtJiggle=118" in user.read_text() and "Attachments=80-CBPC-005.ini" in user.read_text()
+        assert "TuningVersion=0.9.7" in user.read_text()
+    elif case=="migrated":
+        assert "ButtJiggle=61" in user.read_text() and "TuningVersion=0.9.7" in user.read_text()
+        assert user.with_suffix(".ini.pre-0.9.7").read_bytes()==b"[Regions]\nButtJiggle=83\n"
+    elif case in ("current","future"):
+        assert user.read_bytes()==stamped and not user.with_suffix(".ini.pre-0.9.7").exists()
+    elif case=="readonly-user":
+        assert user.is_dir()
+    elif expected:
+        assert user.read_text()=="[Tuning]\nTuningVersion=0.9.7\n"
+    else:
+        assert not user.exists()
     if case != "both-blocked":
         trace = fallback.read_text()
         assert "1.6.1170" in trace and "SKSE::Init" in trace
@@ -99,7 +131,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 3:
         run(str(fixture), sys.argv[2])
     else:
-        for case in ("normal", "blocked", "both-blocked", "cbp", "missing-script",
+        for case in ("normal", "legacy", "migrated", "current", "future", "readonly-user", "blocked", "both-blocked", "cbp", "missing-script",
                      "missing-library", "wrong-library", "truncated-library", "reject-papyrus", "reject-messages",
                      "missing-interface-2", "missing-interface-4", "missing-interface-5"):
             with tempfile.TemporaryDirectory() as tmp:

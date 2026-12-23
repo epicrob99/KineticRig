@@ -4,7 +4,7 @@
 #include <string_view>
 
 namespace kr {
-enum class Target { automatic,reference,base,npcClass,faction,armor,keyword };
+enum class Target { automatic,reference,base,npcClass,faction,armor,keyword,race };
 struct FormToken {
     uint32_t id=0;
     std::string plugin,editor;
@@ -28,10 +28,14 @@ struct Assignments {
         Library::Native filter;
         std::string output;
         size_t order=0;
-        uint32_t ref=0,base=0,job=0,item=0;
+        uint32_t ref=0,base=0,job=0,item=0,race=0,keyword=0;
+        int region=-1;
         std::vector<uint32_t> membership;
     };
     std::vector<Condition> conditions;
+    std::set<uint32_t> keywordIDs;
+    std::set<std::string> morphNames;
+    bool scenes=false;
     size_t size() const {return references.size()+bases.size()+classes.size()+factions.size();}
     void load(const std::filesystem::path&,Library&,const ResolveForm&,const std::string& only={},const std::string& skip={});
     // The last matching row wins. Test the original effective preset once,
@@ -39,16 +43,24 @@ struct Assignments {
     template<class Member>
     void applyConditions(ActorInfo& info,uint32_t ref,uint32_t base,uint32_t job,Member member,std::vector<size_t>* matches=nullptr)const{
         const Condition* winner=nullptr;
+        std::array<bool,regionNames.size()> chosen{};
+        info.regional={};
         for(auto it=conditions.rbegin();it!=conditions.rend();++it){
             auto& c=*it;
-            if((c.ref&&c.ref!=ref)||(c.base&&c.base!=base)||(c.job&&c.job!=job)||
+            if((c.region<0&&winner&&!matches)||(c.region>=0&&(!info.allowRegions||chosen[c.region])))continue;
+            if((c.keyword&&!info.keywords.contains(c.keyword))||(c.race&&c.race!=info.raceID)||(c.ref&&c.ref!=ref)||(c.base&&c.base!=base)||(c.job&&c.job!=job)||
                (c.item&&c.item!=info.armorID)||!c.filter.matches(info)||
                !std::ranges::all_of(c.membership,member))continue;
+            if(c.region>=0){
+                chosen[c.region]=true;
+                if(c.output!="default")info.regional[c.region]=c.output;
+                continue;
+            }
             if(!winner)winner=&c;
-            if(!matches)break;
-            matches->push_back(c.order);
+            if(matches)matches->push_back(c.order);
         }
         if(!winner)return;
+        if(winner->output!="individual")info.regional={};
         info.motionOff=winner->output=="off";
         if(winner->output=="individual")info.preset=info.individual;
         else if(winner->output=="default"||info.motionOff)info.preset.clear();

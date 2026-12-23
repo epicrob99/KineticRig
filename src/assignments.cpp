@@ -18,6 +18,7 @@ bool parseForm(std::string text,FormToken& key){
         else if(kind=="class")key.expected=Target::npcClass;
         else if(kind=="faction")key.expected=Target::faction;
         else if(kind=="armor")key.expected=Target::armor;
+        else if(kind=="raceid")key.expected=Target::race;
         else if(kind=="keyword")key.expected=Target::keyword;
         else return false;
         text=strip(text.substr(colon+1));
@@ -59,6 +60,15 @@ void Assignments::load(const std::filesystem::path& dir,Library& lib,const Resol
         auto path=p.lexically_relative(dir).generic_string();
         return std::pair{lower(path),path};
     });
+    if(only.empty()&&!lib.regionalFile.empty()){
+        const auto& f=lib.regionalFile;
+        auto path=dir/"Imported"/f;
+        if(f.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")!=f.npos||
+           !f.ends_with(".ini")||std::filesystem::is_symlink(dir/"Imported")||
+           std::filesystem::is_symlink(path)||!std::filesystem::is_regular_file(path))
+            lib.warnings.push_back("Imported regional assignments unavailable: "+f);
+        else paths.insert(paths.begin(),path);
+    }
     std::set<std::string> names{"default"};
     std::map<std::string,std::string> aliases;
     auto alias=[&](const std::string& key,const std::string& path){
@@ -143,10 +153,15 @@ void Assignments::load(const std::filesystem::path& dir,Library& lib,const Resol
                 sources.push_back(relative+" line "+std::to_string(line)+" ["+raw+"]");
                 return sources.size()-1;
             };
-            if(op=="when"){
+            if(op=="when"||op.starts_with("region.")){
                 resolvePreset(name);
                 if(!action(name)){warn("unknown output preset "+name);continue;}
                 Condition c;c.output=name;
+                if(op!="when"){
+                    auto it=std::ranges::find(regionNames,op.substr(7));
+                    if(it==regionNames.end()||name=="off"||name=="individual"){warn("invalid regional assignment");continue;}
+                    c.region=int(it-regionNames.begin());
+                }
                 std::istringstream fields(raw.substr(bar+1));
                 bool valid=true;
                 for(std::string field;std::getline(fields,field,',');){
@@ -157,13 +172,13 @@ void Assignments::load(const std::filesystem::path& dir,Library& lib,const Resol
                     if(key=="armortype")key="armor";
                     if(key=="npc")key="base";
                     if(value.empty()||c.filter.when.contains(key)){valid=false;break;}
-                    if(key=="ref"||key=="base"||key=="class"||key=="faction"||key=="item"){
+                    if(key=="ref"||key=="base"||key=="class"||key=="faction"||key=="raceid"||key=="item"||key=="keyword"){
                         FormToken token;
                         if(!parseForm((key=="item"?"armor":key)+field.substr(pos),token)){valid=false;break;}
                         auto result=resolve(token);
                         if(!result.id||result.type!=token.expected){warn("missing or wrong record type "+field);valid=false;break;}
                         if(key=="faction"){c.membership.push_back(result.id);continue;}
-                        auto& id=key=="ref"?c.ref:key=="base"?c.base:key=="class"?c.job:c.item;
+                        auto& id=key=="ref"?c.ref:key=="base"?c.base:key=="class"?c.job:key=="raceid"?c.race:key=="keyword"?c.keyword:c.item;
                         if(id){valid=false;break;}
                         id=result.id;
                         continue;
@@ -172,20 +187,39 @@ void Assignments::load(const std::filesystem::path& dir,Library& lib,const Resol
                         resolvePreset(value);
                         if(value=="default")value.clear();
                         else if(value!="off"&&!names.contains(value)){warn("unknown input preset "+value);valid=false;break;}
-                    }else if(key=="armor")valid=tier(value)<int(armorNames.size());
+                    }else if(key=="minweight"||key=="maxweight"){
+                        float w{};auto end=value.data()+value.size();
+                        auto parsed=std::from_chars(value.data(),end,w);
+                        valid=parsed.ec==std::errc{}&&parsed.ptr==end&&w>=0&&w<=100;
+                    }else if(key=="morph")valid=value.size()<=150&&value.find_first_of("*?|;#")==value.npos;
+                    else if(key=="morphmin"||key=="morphmax"){
+                        float v{};auto end=value.data()+value.size();
+                        auto parsed=std::from_chars(value.data(),end,v);
+                        valid=parsed.ec==std::errc{}&&parsed.ptr==end&&std::isfinite(v)&&std::abs(v)<=10000;
+                    }else if(key=="scene")valid=value=="ostim"||value=="player"||value=="none";
+                    else if(key=="unique"||key=="follower")valid=value=="true"||value=="false";
+                    else if(key=="racename")valid=value.find_first_of("*?")==value.npos;
+                    else if(key=="armor")valid=tier(value)<int(armorNames.size());
                     else if(key=="coverage")valid=value=="revealing"||value=="covered";
                     else if(key=="sex")valid=value=="female"||value=="male";
-                    else if(key=="actor")valid=value=="player"||value=="npc";
+                    else if(key=="actor")valid=value=="player"||value=="npc"||(c.region>=0&&value=="*");
                     else if(key!="body"&&key!="race"&&key!="raceplugin")valid=false;
                     if(!valid)break;
                     c.filter.when[key]=value;
                 }
+                auto& filter=c.filter.when;
+                if((filter.contains("morphmin")||filter.contains("morphmax"))&&!filter.contains("morph"))valid=false;
                 if(!valid||strip(raw.substr(bar+1)).empty()){warn("invalid When condition. Use Body:UBE, Armor:Clothes");continue;}
+                if(c.keyword)keywordIDs.insert(c.keyword);
+                if(filter.contains("morph"))morphNames.insert(filter.at("morph"));
+                if(filter.contains("scene"))scenes=true;
                 hasRule=true;
                 c.order=source();
                 auto members=c.membership;
                 std::ranges::sort(members);
                 auto selector=std::format("When {:08X}/{:08X}/{:08X}/{:08X}",c.ref,c.base,c.job,c.item);
+                if(c.region>=0)selector+=std::format(" region:{} race:{}",regionNames[c.region],c.race);
+                if(c.keyword)selector+=std::format(" keyword:{}",c.keyword);
                 for(auto id:members)selector+=std::format(" faction:{:08X}",id);
                 for(auto& [k,v]:c.filter.when)selector+=" "+k+"="+v;
                 targetsByKey[selector].push_back(c.order);

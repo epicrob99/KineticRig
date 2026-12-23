@@ -16,6 +16,16 @@ enum Action : int {
     take,leave,adopt,forget,saveGroups,reloadGroups,castArea,clearList,resetFlag,playerMagic,npcMagic
 };
 inline constexpr int all=63,scene=64;
+// Return the first occupied Skyrim biped slot outside the bridge's own set.
+inline unsigned blockedSlot(std::uint32_t mask,const auto& items,auto worn){
+    for(unsigned i=0;i<32;++i){
+        auto part=1u<<i;
+        if(!(mask&part))continue;
+        auto current=worn(part);
+        if(current&&std::ranges::find(items,current)==std::ranges::end(items))return 30+i;
+    }
+    return 0;
+}
 inline constexpr const char* labels[]={"Breast","Belly","Butt","Thigh","Vagina","VaginaCollision"};
 struct Settings {
     std::array<int,count> v{78,73,3,1,1,1,1,0,0,1,1,1,0,1,1,1,1,1,1,1,0,0};

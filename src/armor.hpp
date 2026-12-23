@@ -57,6 +57,7 @@ struct ArmorRules {
         info.individual=std::move(individual);
         auto& action=gear.preset.empty()||gear.preset=="auto"?
             table.at(info.armor)[size_t(gear.revealing)]:gear.preset;
+        info.allowRegions=action.empty()||action=="individual";
         info.motionOff=action=="off";
         if(action.empty()||action=="individual")info.preset=info.individual;
         else if(action=="default"||info.motionOff)info.preset.clear();

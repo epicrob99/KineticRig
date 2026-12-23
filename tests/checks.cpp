@@ -1,8 +1,11 @@
 #include "fit.hpp"
+#include "compat.hpp"
 #include "addon.hpp"
 #include "grip.hpp"
 #include "motion_check.hpp"
 #include "live_files.hpp"
+#include "region_editor.hpp"
+#include "smp_maps.hpp"
 #include "ini_writes.hpp"
 #include "options_ui.hpp"
 #include <Windows.h>
@@ -13,6 +16,7 @@
 #include <cstring>
 #include <thread>
 #include <cstdio>
+#include <iostream>
 #include <chrono>
 #include <stdexcept>
 #include <fstream>
@@ -269,11 +273,51 @@ void gripChecks(std::istream& config){
     check(classify("npc r forearm [rlar]")==Arm::forearm&&classify("npc l hand [lhnd]")==Arm::hand,"arm names");
     puts("PASS GRIP camera selection, event transitions, bounds and fallback");
 }
+// A wrist can be well outside the breast sphere even while the palm rests
+// against it. Rotate the XP32 local +Z axis across the chest in world X.
+void armContacts(Solver& cpu,Arena& a,const std::vector<Rule>& rules){
+    auto find=[&](const std::string& name)->const Rule&{
+        auto it=std::ranges::find(rules,name,&Rule::name);
+        check(it!=rules.end(),"missing "+name);
+        return *it;
+    };
+    for(std::string side:{"L","R"})for(bool hand:{true,false}){
+        auto& receiver=find(side+" Breast02");
+        auto& arm=find("NPC "+side+(hand?" Hand ["+side+"Hnd]":" Forearm ["+side+"Lar]"));
+        check(arm.source&&receiver.moving&&receiver.affected,"arm and chest roles");
+        auto capsule=arm.geometry.at(0),sphere=receiver.geometry.at(0);
+        auto old=hand?SpherePair{{0,0,0,2.15f},{0,4,0,1.75f}}:SpherePair{{0,1,0,2},{0,7,0,1.85f}};
+        auto pose=basis();
+        pose.x={0,0,1};pose.z={-1,0,0};
+        pose.origin={hand?-7.f:-12.f,hand?4.2f:3.7f,0,1};
+        for(float actor:{1.f,2.f})for(int fps:{30,60,120}){
+            a.control={1.f/fps,1,2,1};
+            auto& j=a.jobs[0];j=receiver.body;j.basis=basis();
+            j.quality=qualityFor(0,4);j.quality.z=1;j.links={1,1,0,561};j.target.w=1;
+            if(receiver.ignoreSelf.contains(lower(arm.name)))exclude(j,1,true);
+            if(receiver.ignore.contains(lower(arm.name)))exclude(j,1,false);
+            auto& src=a.shapes[0];
+            src={pose,old.a,old.b,{actor,1,1,1}};
+            a.shapes[1]={basis(),sphere.a,sphere.b,{1,2,1,2}};
+            check(cpu.solve(a)&&a.results[0].offset.w==0,"old off-axis capsule should miss");
+            j.target.w=0;
+            src.a=capsule.a;src.b=capsule.b;
+            for(int i=0;i<fps/2;++i)check(cpu.solve(a),"held arm contact");
+            auto p=a.results[0].offset;
+            check(p.w>0&&p.y<-.15f&&p.y>=j.pushLow.y,"palm or forearm should displace breast");
+            src.frame.origin.y=20;
+            for(int i=0;i<fps;++i)check(cpu.solve(a),"arm release");
+            check(a.results[0].offset.w==0&&std::abs(a.results[0].offset.y)<.001f,"arm contact settles");
+        }
+    }
+    puts("PASS bilateral rotated palms/forearms, self and cross-actor chest contact, release at 30/60/120 FPS");
+}
 void walking(Solver& cpu,const std::filesystem::path& path,std::string body){
     Library lib;lib.load(path);
     auto rules=lib.bind({true,false,.3f,0,"",{},body},{});
     std::printf("%s walking on %s\n",body.c_str(),cpu.simd);
     auto a=std::make_unique<Arena>();
+    armContacts(cpu,*a,rules);
     auto center=std::ranges::find(rules,"L Breast02",&Rule::name);
     auto hand=std::ranges::find(rules,"NPC L Hand [LHnd]",&Rule::name);
     check(center!=rules.end()&&hand!=rules.end()&&center->affected&&hand->source,"profile collision roles");
@@ -295,13 +339,15 @@ void walking(Solver& cpu,const std::filesystem::path& path,std::string body){
     source.frame=basis();source.frame.origin.x=60;
     j.target.w=1;
     check(cpu.solve(*a)&&a->results[0].offset.w==0,"third-person hand missed");
-    auto first=basis();first.origin.x=target.a.w+palm.b.w-.45f;first.origin.y=-7;
+    auto first=basis();first.origin.x=target.a.w+palm.b.w-.45f;first.origin.y=.7f;first.origin.z=-10;
     check(grip::redirect(arm,source.frame,&first),"first-person arm selected");
     check(cpu.solve(*a)&&a->results[0].offset.w==0,"short wrist capsule missed");
-    source.b=grip::endpoint(arm,palm,7);
-    check(source.b.y==7&&cpu.solve(*a)&&a->results[0].offset.x<-.01f,"GRIP player palm hit NPC");
-    auto custom=palm;custom.b.y=5;
-    check(grip::endpoint(arm,custom,7).y==5&&grip::endpoint(grip::Arm::forearm,palm,7).y==4,"custom shape retained");
+    source.b=grip::endpoint(arm,palm,10);
+    check(source.b.z==10&&cpu.solve(*a)&&a->results[0].offset.x<-.01f,"GRIP player palm hit NPC");
+    auto custom=palm;custom.b.z=5;
+    check(grip::endpoint(arm,custom,10).z==5&&grip::endpoint(grip::Arm::forearm,palm,10).z==7,"custom shape retained");
+    check(grip::endpoint(arm,palm,5).z==7,"GRIP must not shorten resting palm");
+    check(grip::endpoint(arm,{{0,0,0,2.15f},{0,4,0,1.75f}},7).y==7,"legacy GRIP extension");
     source.b=grip::endpoint(arm,palm,0);
     j.target.w=0;
     for(int i=0;i<60;++i)check(cpu.solve(*a),"GRIP release");
@@ -345,7 +391,7 @@ void nativeProfiles(){
     };
     auto load=[&](){
         lib.load(root);
-        check(lib.profiles.size()==10&&lib.warnings.empty(),"standalone rigs and four presets");
+        check(lib.profiles.size()==11&&lib.warnings.empty(),"standalone rigs and four presets");
         check(lib.mesh&&lib.async&&lib.contacts==4&&std::abs(lib.compliance-.00012f)<1e-7f,"native solver settings");
         check(lib.normalCount==256&&lib.combatCount==256&&lib.collisionDistance==900&&lib.slots==std::vector<int>{32},"native population");
         auto center=select("L Breast02");
@@ -395,7 +441,7 @@ void nativeProfiles(){
         "[Group Accessory]\nNodes=Extra Node\nSimulate=1\nSource=1\nSphere=1,2,3,4\n";
     std::ofstream(root/"KineticRig.ini",std::ios::app)<<"[Population]\nArmorSlots=32,35,47,61,88\nActors=80\nSkipUpdates=2\n";
     lib.load(root);
-    check(lib.warnings.size()==2&&lib.profiles.size()==11&&select("R Breast02").moving,"invalid selector and version rejected");
+    check(lib.warnings.size()==2&&lib.profiles.size()==12&&select("R Breast02").moving,"invalid selector and version rejected");
     check(lib.slots==std::vector<int>{32,35,47,61}&&lib.normalCount==80&&lib.skip==2,"native actor controls");
     check(select("Extra Node").name.empty()&&lib.factions.size()==1,"faction selector");
     a.factions.insert("test.esp|000810");
@@ -815,9 +861,87 @@ void policyTests(const std::filesystem::path& root){
     puts("PASS 256 actors, 4864 simulated bones, 6912 shapes and timed worker");
     puts("PASS adaptive scheduling, sustained pressure, recovery, fixed modes, limits, SBP evidence, handoffs");
 }
+void userSettingsChecks(){
+    Installation install;
+    auto root=install.root,legacy=root/"KineticRig.ini",user=userIni(root);
+    auto defaults=root/"KineticRig"/"Defaults.ini";
+    fs::rename(legacy,defaults);
+    auto bytes=[](const fs::path& file){
+        std::ifstream in(file,std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in),{});
+    };
+    check(migrateSettings(root)&&bytes(user)=="[Tuning]\r\nTuningVersion=0.9.7\r\n","stamp fresh settings before menu edits");
+    auto initial=bytes(defaults);
+    auto save=[&](auto section,auto key,auto value){
+        check(WritePrivateProfileStringW(section,key,value,user.c_str())!=0,"save user key");
+    };
+    save(L"Regions",L"ButtJiggle",L"164");
+    save(L"Tuning",L"BreastDamping",L"87");
+    save(L"Bodies",L"PlayerPreset",L"Firm.ini");
+    check(bytes(defaults)==initial,"user writes leave packaged settings unchanged");
+    auto personal=bytes(user);
+    std::ofstream(defaults)<<"[Population]\nActors=57\n[Regions]\nButtJiggle=80\nCalvesJiggle=119\n"
+        "[Tuning]\nBreastMotion=88\nBreastDamping=120\n[GRIP]\nEnabled=0\n";
+    Library updated;updated.load(root);
+    check(updated.normalCount==57&&updated.regions.jiggle[1]==164&&updated.regions.jiggle[4]==119&&
+          updated.breastMotion==88&&updated.breastDamping==87&&!updated.gripEnabled&&updated.playerPreset=="firm.ini",
+          "new defaults and sparse personal keys");
+    std::ofstream(legacy)<<"[Physics]\nEnabled=0\n[Regions]\nButtJiggle=111\nThighsJiggle=135\n"
+        "[Tuning]\nContactStrength=81\n[GRIP]\nMatchPalm=0\n[Safeguards]\nMaxRotationDegrees=9\n"
+        "[Bodies]\nPlayerPreset=Gentle.ini\n[Rules]\nFile=Personal/Rules.ini\n[Import]\nAttachments=80-CBPC-001.ini\n";
+    check(!migrateSettings(root)&&bytes(user)==personal,"legacy migration never overwrites User.ini");
+    auto old=bytes(legacy);
+    updated.load(root);
+    check(!updated.physicsEnabled&&updated.contactStrength==81&&!updated.matchPalm&&updated.safety.rotation==9&&
+          updated.regions.jiggle[1]==164&&updated.regions.jiggle[3]==12&&updated.playerPreset=="firm.ini"&&
+          updated.rulesFile=="Personal/Rules.ini"&&updated.attachmentFile=="80-CBPC-001.ini","legacy fallback precedence");
+    save(L"Bodies",L"PlayerPreset",L"");save(L"Rules",L"File",L"");save(L"Import",L"Attachments",L"");
+    updated.load(root);
+    check(updated.playerPreset.empty()&&updated.rulesFile.empty()&&updated.attachmentFile.empty()&&bytes(legacy)==old,
+          "explicit resets mask older saved selections");
+    Installation upgrade;
+    auto previous=upgrade.root/"KineticRig.ini";
+    std::ofstream(previous,std::ios::binary)<<old;
+    check(migrateSettings(upgrade.root)&&bytes(previous)==old,"translate legacy tuning once");
+    auto converted=bytes(userIni(upgrade.root));
+    check(converted.contains("TuningVersion=0.9.7")&&converted.contains("ButtJiggle=82")&&
+          converted.contains("ThighsJiggle=12")&&!migrateSettings(upgrade.root)&&
+          bytes(userIni(upgrade.root))==converted,"translated settings are stable");
+    fs::rename(previous,upgrade.root/"old-install.ini");
+    updated.load(upgrade.root);
+    check(updated.regions.jiggle[3]==12&&updated.playerPreset=="gentle.ini"&&updated.contactStrength==81&&
+          updated.rulesFile=="Personal/Rules.ini"&&updated.attachmentFile=="80-CBPC-001.ini","survives old file removal");
+    for(auto version:{"","0.9.5","0.9.6","0.9.7","0.9.8"}){
+        Installation fixture;
+        auto target=userIni(fixture.root);
+        std::ofstream(fixture.root/"KineticRig.ini")<<"[Regions]\nButtJiggle=111\n[Import]\nAttachments=Original.ini\n";
+        std::ofstream(target)<<"[Regions]\nButtJiggle=129\nThighsJiggle=200\nCalvesJiggle=1\nSOSTNGJiggle=0\n"
+            "BreastJiggle=163\nAbdomenJiggle=72\nCalvesGravity=93\n[Tuning]\nBreastDamping=121\nTuningVersion="<<version<<"\n";
+        auto source=bytes(target);
+        bool legacyScale=std::string_view(version)<"0.9.7";
+        auto verify=[&]{
+            Library now;now.loadSettings(fixture.root);
+            auto expected=legacyScale?std::array{163,96,72,18,1,0}:std::array{163,129,72,200,1,0};
+            check(now.regions.jiggle==expected&&now.regions.gravity[4]==93&&now.breastDamping==121&&
+                  now.attachmentFile=="Original.ini","per-source version and precedence");
+        };
+        verify();
+        if(std::string_view(version)=="0.9.8"){
+            bool refused=false;
+            try{migrateSettings(fixture.root);}catch(const std::exception&){refused=true;}
+            check(refused&&bytes(target)==source,"preserve newer settings");
+        }else{
+            check(migrateSettings(fixture.root)==legacyScale&&!migrateSettings(fixture.root),"migrate a personal file once");
+            if(legacyScale)check(bytes(target.string()+".pre-0.9.7")==source,"preserve personal backup");
+            else check(bytes(target)==source,"current version left intact");
+            verify();
+        }
+    }
+    puts("PASS defaults, versioned conversion, precedence, backups and selection resets");
+}
 void menuChecks(){
     Installation install;
-    auto file=(install.root/"KineticRig.ini").wstring();
+    auto file=userIni(install.root).wstring();
     Library runtime;runtime.load(install.root);
     RigOptions draft=runtime;
     MenuPage ui;
@@ -1034,6 +1158,12 @@ void savedFileChecks(){
     a.stage(0,raw,{0,0,0,1},{0,0,1},{},0,&adjusted);
     check(job.response.w==0,"live preview invalidates job cache");
     auto legacy=presetText(nullptr,values);
+    legacy.erase(legacy.find("TuningVersion="),std::string("TuningVersion=0.9.7\n").size());
+    std::ofstream(root/"Presets"/"Custom"/"Unversioned.ini")<<legacy;
+    check(FileRequest{false,"Custom/Unversioned.ini"}.apply(root,lib,active,resolve).empty(),"unversioned snapshot accepted");
+    auto oldPreset=findPreset(lib,"custom/unversioned.ini");
+    check(oldPreset&&oldPreset->sliders&&oldPreset->sliders->regions.jiggle==std::array{85,71,112,16,1,63},
+          "translate old preset scales once");
     legacy.resize(legacy.find("SOSTNGJiggle="));
     std::ofstream(root/"Presets"/"Custom"/"Legacy.ini")<<legacy;
     check(FileRequest{false,"Custom/Legacy.ini"}.apply(root,lib,active,resolve).empty(),"0.9.4 snapshot accepted");
@@ -1346,6 +1476,20 @@ void previewChecks(){
     puts("PASS preset picker, custom paths, save, revert, armor, NPC isolation and UBE motion sample");
 }
 void motionChecks(){
+    MotionCheck sample;
+    float pulse=MotionCheck::stimulus(.625f);
+    check(pulse>3&&MotionCheck::drive(0,pulse)==pulse&&MotionCheck::drive(-1,pulse)==0,"preview scope");
+    for(int region=0;region<6;++region){
+        check(MotionCheck::drive(region,pulse)>0&&MotionCheck::drive(region,MotionCheck::stimulus(3))==0,"regional preview");
+        sample.measure(region,region+1,{0,0,-1});
+        sample.measure(region,region+11,{0,0,1});
+        check(sample.regions[region].travel2==0,"independent resting offsets");
+        sample.measure(region,region+1,{0,0,-.75f});
+        check(sample.regions[region].travel2==.0625f,"regional movement");
+    }
+    check(sample.travel().contains("Thighs 0.250"),"regional report");
+    sample.begin({},true);
+    check(sample.travel().contains("Thighs --")&&sample.firstOffset.empty(),"regional report reset");
     TaskGate gate;auto first=gate.claim();
     check(first&&!gate.claim(),"single queued task");
     gate.reset();auto next=gate.claim();gate.finish(first);
@@ -1479,7 +1623,233 @@ void safetyChecks(){
     check(o.offset.x==0,"movement reset");
     puts("PASS chain limits, recovery, invalid inputs, rotation limits, sudden animation and stale packets");
 }
+void equipmentChecks(const fs::path& folder,bool playerOnly,size_t expected){
+    Installation install;
+    auto root=install.root/"KineticRig";
+    FileBrowser browser;
+    browser.review=cbpc::scan(folder);
+    browser.importing=true;
+    MenuPage ui{};
+    ui.print=[](const char*,const char*){};ui.sameLine=[](float,float){};
+    ui.small=[](const char* label){return std::string_view(label)=="Select all equipment";};
+    ui.check=[](const char*,bool*){return false;};
+    browser.draw(ui,root);
+    auto& parts=browser.review.attachments;
+    auto name=cbpc::save(root,parts,true);
+    cbpc::Attachments active;active.load(root,name);
+    ActorInfo actor{false,true,.5f,4};actor.motionOff=true;
+    auto rules=active.bind(actor,true);
+    check(rules.size()==expected,"equipment count "+std::to_string(rules.size())+" / "+std::to_string(expected));
+    actor.player=false;actor.female=true;
+    check(active.bind(actor,false).size()==(playerOnly?0:expected),"equipment scope");
+    float swordPeak=0;
+    for(int fps:{30,60,120}){
+        Solver cpu;
+        auto arena=std::make_unique<Arena>();
+        arena->control={1.f/fps,float(expected),0,0};
+        std::vector<float> peaks(expected);
+        for(size_t i=0;i<expected;++i){
+            auto& j=arena->jobs[i];j=rules[i].body;
+            j.basis=basis();j.links={0,0,float(i),float(i+1)};
+        }
+        for(int t=0;t<5*fps;++t){
+            float d=t<2*fps?.65f*std::sin(12.56637f*t/fps):0;
+            for(size_t i=0;i<expected;++i)arena->jobs[i].target={d,.65f*d,.8f*d,float(t==0)};
+            check(cpu.solve(*arena),"equipment solve");
+            for(size_t i=0;i<expected;++i){
+                auto& p=arena->results[i];check(compat::safePose(p),"equipment finite");
+                auto peak=std::max({std::abs(p.offset.x),std::abs(p.offset.y),std::abs(p.offset.z),
+                    std::abs(p.rx.y),std::abs(p.rx.z),std::abs(p.ry.z)});
+                peaks[i]=std::max(peaks[i],peak);
+                if(t==5*fps-1)check(peak<.002f,"equipment drift "+rules[i].name);
+            }
+        }
+        for(size_t i=0;i<expected;++i){
+            check(peaks[i]>.00001f,"no response "+rules[i].name);
+            if(fps==60&&rules[i].name=="MOV WeaponSwordDefault")swordPeak=peaks[i];
+        }
+    }
+    std::printf("PASS %zu equipment mappings, %s, 30/60/120 FPS, sword peak %.7f\n",
+        expected,playerOnly?"player only":"both",swordPeak);
+}
+void compatibilityChecks(){
+    using namespace compat;
+    check(gtBody("hdt smp object - simple.esp",0x81a)&&gtBody("hdt smp object - simple.esp",0x837)&&
+          !gtBody("other.esp",0x81a),"GT armor detection");
+    check(controller("3bbb.esp",0x801)&&controller("3bbb.esp",0x847)&&!controller("3bbb.esp",0x84a)&&
+          !controller("other.esp",0x801),"Shape Physics 3BA controllers");
+    check(model("BHUNP/A/BaseShapeFull_1.nif")&&model("BHUNP\\BHUNPSMPMesh3BBBP_1.nif")&&
+          model("!UBE\\Armor\\Mu3B\\3BBBCollisionArmorP_1.nif")&&!model("Armor\\body.nif"),"Shape models");
+    check(owner(false,true,true,true,true,false)==Owner::local&&owner(true,true,false,true,false,false)==Owner::local&&
+          owner(true,true,true,true,true,true)==Owner::gt&&owner(true,false,false,true,true,false)==Owner::shape&&
+          owner(true,false,false,true,true,true)==Owner::local,"SMP coexistence");
+    for(auto event:{"OStim_Start","OStim_SceneChanged","OStim_End","ostim_thread_start","ostim_thread_scenechanged","ostim_thread_end"})
+        check(sceneTransition(event),"OStim event");
+    check(!sceneTransition("OStim_SpeedChanged")&&!sceneTransition("GRIP_Touch"),"unrelated events");
+    Pose p{};p.rx.x=p.ry.y=p.rz.z=1;check(safePose(p),"identity pose");
+    p.offset.y=std::numeric_limits<float>::quiet_NaN();check(!safePose(p),"drop invalid transform");
+    ChestMeasure chest;check(chest.percent()==-1,"no size data");
+    auto size=[](float depth){
+        ChestMeasure c;
+        for(int i=0;i<20;++i){
+            c.add(0,7,85);c.add(0,7,96);c.add(6,7+depth,96);c.add(-6,7+depth,96);
+        }
+        return c.percent();
+    };
+    check(size(.2f)==0&&size(.8f)>0&&size(.8f)<size(1.6f)&&size(1.7f)==100&&size(5.f)==125,"size drive");
+    Installation install;
+    Library defaults;defaults.load(install.root);
+    check(!defaults.adaptChest&&defaults.smpAuto,"preserve tuning by default");
+    std::ofstream(install.root/"KineticRig.ini")<<"[Population]\nAdaptChest=1\nSMPAuto=0\n[Regions]\nBreastJiggle=146\n";
+    Library custom;custom.load(install.root);
+    check(custom.adaptChest&&!custom.smpAuto&&custom.regions.jiggle[0]==146,"size toggle keeps tuning");
+    std::ofstream(install.root/"CBPCMasterConfig_Equipment.txt")<<"[ConfigMap]\nMOV WeaponSwordDefault=Sword=IsPlayer()\n"
+        "WeaponSword=Sword\nMOV WeaponSword Head=Sword\nHair01=Sword\n";
+    std::ofstream(install.root/"CBPConfig_Equipment.txt")<<"Sword.stiffness .02\nSword.linearX 0\nSword.rotationalX .03\n";
+    equipmentChecks(install.root,true,1);
+    auto isolated=install.root/"Shape";fs::create_directory(isolated);
+    std::ofstream(isolated/"CBPCBounceinterpolationconfig_ShapeSmall.txt")<<"UniqueName = ShapeSmall\nBelly.amplitude .6 .4\n";
+    auto rejects=[&](bool explicitImport){try{cbpc::scan(isolated,explicitImport);return false;}catch(const std::exception&){return true;}};
+    check(rejects(false)&&cbpc::scan(isolated,true).body.size()==1,"Shape profiles require isolated scan");
+    std::ofstream(isolated/"CBPCBounceinterpolationconfig_ShapeLarge.txt")<<"Belly.amplitude 1.2\n";
+    check(rejects(true),"reject overlapping Shape profiles");
+    puts("PASS GT, Shape SMP, OStim boundaries, pose guard and chest size");
+}
+void importChecks(fs::path folder={}){
+    Installation install;
+    auto root=install.root/"KineticRig";
+    bool fixture=folder.empty();
+    if(fixture){
+        folder=root/"Import";fs::create_directory(folder);
+        std::ofstream(folder/"CBPCMasterConfig.txt")<<"\xef\xbb\xbf[ConfigMap]\nNPC L Butt=Side=IsFemale()\n"
+            "Hair01=Soft=IsFemale()\nSkirt 01=Soft\nL Earring=Soft\nBraid02=Soft=HasKeyword(X)\n"
+            "NPC Head [Head]=Soft\nNecklace01=Other\n[Other]\nCloak=Soft\n";
+        std::ofstream(folder/"CBPConfig.txt")<<"Side.stiffness 0.02 0.04\nSide.linearX 1 .2\n"
+            "Soft.stiffness 0.03\nSoft.linearX .7 .3\nSoft.damping .045\nSoft.rotationalZ .04\n";
+        std::ofstream(folder/"CBPConfig_2.ini")<<"Side.linearX = .8 .2 # later file\n"
+            "Side.linearXspreadforceZ +.45 .15 // shared motion\nSoft.unknown invalid\n";
+        std::ofstream(folder/"CBPConfig_3.txt")<<"Conditions = IsFemale()\nSide.linearX 0\nOther.linearX 1\n";
+    }
+    FileBrowser browser;
+    static std::string click;
+    MenuPage ui{};
+    ui.print=[](const char*,const char*){};ui.sameLine=[](float,float){};
+    ui.small=[](const char* label){return click==label;};
+    ui.check=[](const char* label,bool* value){if(click!=label)return false;*value=!*value;return true;};
+    auto press=[&](std::string label){click=label;browser.draw(ui,root);};
+    press("Import CBPC");press("Scan KineticRig/Import");
+    check(browser.waiting&&browser.request.action==cbpc::Action::folder,"CBPC menu scan");
+    browser.waiting=false;browser.review=cbpc::scan(folder);
+    auto& review=browser.review;
+    std::printf("%s\n%s\n",folder.filename().string().c_str(),review.summary.c_str());
+    if(fixture)check(review.body.size()==1&&review.attachments.size()==3,"CBPC node/condition filters");
+    if(!review.body.empty()){
+        press("Import and preview body");
+        auto file=browser.request;
+        check(file.action==cbpc::Action::body,"CBPC preview menu");
+        file.path=cbpc::save(root,file.parts,false);
+        Library lib;lib.load(install.root);
+        Assignments assignments;
+        auto error=file.apply(root,lib,assignments,{});
+        check(error.empty(),error);
+        check(findPreset(lib,lower(file.path))!=nullptr,"CBPC preset discovery");
+        check(file.path!=cbpc::save(root,file.parts,false),"CBPC non-destructive reimport");
+        for(float w:{0.f,.5f,1.f}){
+            ActorInfo actor{true,true,w,0,"",{},"3ba"};actor.preset=lower(file.path);
+            auto rules=lib.bind(actor,{});
+            auto hips=std::ranges::find(rules,"NPC L Butt",&Rule::name);
+            check(hips!=rules.end(),"CBPC body bind");
+            if(fixture)check(std::abs(hips->body.gain.x-std::lerp(.2f,.8f,w))<.001f,"CBPC weight order");
+            if(fixture)check(std::abs(hips->body.spreadX.z-std::lerp(.15f,.45f,w))<.001f,"CBPC spread");
+        }
+        browser.waiting=false;
+    }
+    if(!fixture)return;
+    for(auto& part:review.attachments){check(!part.selected,"CBPC requires opt in");press(part.label);}
+    press("Enable selected attachments");
+    check(browser.request.action==cbpc::Action::attachments,"CBPC enable menu");
+    cbpc::Attachments attached;
+    auto name=cbpc::save(root,browser.request.parts,true);
+    std::ofstream(root/"Attachments"/"80-CBPC-002.ini")<<"[Group Attachment.Hair.Any]\nNodes=NPC Head [Head]\n";
+    attached.load(root,name);
+    ActorInfo actor{true,true,.5f,4};actor.motionOff=true;
+    auto rules=attached.bind(actor,false);
+    check(rules.size()==3&&attached.bind(actor,true).size()==2,"CBPC gear independent of armor and hair owner");
+    actor.female=false;
+    check(attached.bind(actor,false).size()==2,"CBPC sex restriction");
+    for(int fps:{30,60,120}){
+        Solver cpu;
+        auto a=std::make_unique<Arena>();
+        a->control={1.f/fps,3,0,0};
+        for(int i=0;i<3;++i){
+            auto& j=a->jobs[i];j=rules[i].body;j.basis=basis();j.links={0,0,float(i),float(i+1)};
+            check(std::abs(j.gain.x-.5f)<.001f,"CBPC secondary gain");
+        }
+        float peak[3]{};
+        for(int t=0;t<5*fps;++t){
+            for(int i=0;i<3;++i)a->jobs[i].target={t<2*fps?.65f*std::sin(12.56637f*t/fps):0,0,0,float(t==0)};
+            check(cpu.solve(*a),"CBPC secondary solve");
+            for(int i=0;i<3;++i){
+                float offset=std::abs(a->results[i].offset.x);
+                check(offset<=1.25f&& (t<5*fps-1||offset<.01f),"CBPC finite bounded settling");
+                peak[i]=std::max(peak[i],offset);
+            }
+        }
+        for(float p:peak)check(p>.01f,"CBPC motion");
+    }
+    auto rejected=[](auto fn){try{fn();return false;}catch(const std::exception&){return true;}};
+    check(rejected([&]{attached.load(root,"80-CBPC-002.ini");})&&attached.file==name,"CBPC reject structural edits");
+    check(rejected([&]{attached.load(root,"../bad.ini");}),"CBPC reject path");
+    attached.load(root,"");check(attached.bind(actor,false).empty(),"CBPC disable");
+    std::ofstream(folder/"CBPConfig.txt")<<"Soft.linearX nan\n";
+    check(rejected([&]{cbpc::scan(folder);}),"CBPC reject invalid motion");
+    puts("PASS CBPC preview, attachment selection, ownership and 30/60/120 FPS playback");
+}
+#include "migration.hpp"
+#include "regional_runtime.hpp"
 int main(int argc,char** argv)try{
+    if(argc==1||std::string(argv[1])=="--regional")regionalRuntime();
+    if(argc==1||std::string(argv[1])=="--import")migrationChecks();
+    if(argc>=2&&std::string(argv[1])=="--regional"){migrationChecks(argc>2?argv[2]:"");return 0;}
+    if(argc==3&&std::string(argv[1])=="--migrate"){
+        check(migrateSettings(argv[2])&&!migrateSettings(argv[2]),"one migration per installation");
+        return 0;
+    }
+    if(argc==1||std::string(argv[1])=="--import")userSettingsChecks();
+    if(argc==3&&std::string(argv[1])=="--shape"){
+        Installation install;
+        int count=0;
+        for(auto& set:fs::directory_iterator(argv[2])){
+            auto review=cbpc::scan(set.path(),true);
+            check(!review.body.empty()&&review.attachments.empty(),"Shape profile selection");
+            auto path=cbpc::save(install.root/"KineticRig",review.body,false);
+            Library lib;lib.loadRigs(install.root/"KineticRig"/"Presets",true,path);
+            check(lib.profiles.size()==1&&lib.warnings.empty(),"Shape conversion "+set.path().filename().string());
+            ++count;
+        }
+        std::printf("PASS %d Shape Physics profile selections\n",count);
+        check(count==412,"Shape selection count");
+        return 0;
+    }
+    if(argc==4&&std::string(argv[1])=="--equipment"){
+        equipmentChecks(argv[2],std::string(argv[3])=="player",47);return 0;
+    }
+    if(argc==3&&std::string(argv[1])=="--size"){
+        std::ifstream in(argv[2]);std::string name;int count;
+        while(in>>name>>count){
+            ChestMeasure chest;float x,y,z;
+            for(int i=0;i<count;++i){check(bool(in>>x>>y>>z),"size data");chest.add(x,y,z);}
+            std::printf("%s %d\n",name.c_str(),chest.percent());
+        }
+        return 0;
+    }
+    if(argc==1||std::string(argv[1])=="--import")compatibilityChecks();
+    if(argc>1&&std::string(argv[1])=="--import"){
+        if(argc==2)importChecks();
+        for(int i=2;i<argc;++i)importChecks(argv[i]);
+        return 0;
+    }
+    if(argc==1)importChecks();
     Installation install;
     if(argc>2&&std::string(argv[1])=="--smf"){frameworkChecks(argv[2]);return 0;}
     if(argc>2&&std::string(argv[1])=="--addon"){

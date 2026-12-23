@@ -21,7 +21,14 @@ int main(int argc,char** argv)try{
     require(path.good()&&out.good(),"trace files");
     Packet packet;auto& a=*packet.data;Solver cpu;
     const int count=disabled?17:24;
+    a.beginCapture(1,1,1,lib.regions);
     a.control={1.f/std::stoi(argv[5]),float(count),0,0};a.guards=Guards(lib.safety);
+    auto stage=[&](int slot,const Rule& r){
+        int region=RegionalDefaults::index(r.profile);
+        auto quality=qualityFor(0,lib.contacts);quality.z=region==0?1.f:0.f;
+        auto& j=a.stage(slot,r.body,{0,0,float(slot),float(slot+1)},quality,{},region);
+        j.basis={{0,0,0,1},{1,0,0},{0,1,0},{0,0,1}};
+    };
     const char* names[]{"L Breast01","L Breast02","L Breast03","NPC L Butt","NPC Belly"};
     for(int k=0;k<3;k++){
         ActorInfo actor{true,false,k*.5f,0,"",{},"3ba"};
@@ -56,11 +63,7 @@ int main(int argc,char** argv)try{
                 require(right!=rules.end()&&right->body.twist.z>0&&
                         right->body.twist.z==-r->body.twist.z,"mirrored yaw");
             }
-            int slot=k*5+i;
-            auto& j=a.jobs[slot];j=r->body;
-            j.basis={{0,0,0,1},{1,0,0},{0,1,0},{0,0,1}};
-            j.quality=qualityFor(0,lib.contacts);j.quality.z=i<3?1.f:0.f;
-            j.links={0,0,float(slot),float(slot+1)};
+            stage(k*5+i,*r);
         }
     }
     ActorInfo adult{false,true,.5f,0,"",{},"generic"};
@@ -73,9 +76,7 @@ int main(int argc,char** argv)try{
         auto name=i==15?"NPC L FrontThigh":i==16?"NPC L RearCalf [LrClf]":addon::helpers[i-17];
         auto r=std::ranges::find(rules,name,&Rule::name);
         require(r!=rules.end()&&r->moving,"missing leg or helper");
-        auto& j=a.jobs[i];j=r->body;j.basis=a.jobs[0].basis;
-        j.quality=qualityFor(0,lib.contacts);
-        j.links={0,0,float(i),float(i+1)};
+        stage(i,*r);
     }
     // Check every optional file via normal preset selection, including decreasing weights.
     if(std::filesystem::is_directory(std::filesystem::path(argv[2])/"KineticRig/Presets/Motion")){

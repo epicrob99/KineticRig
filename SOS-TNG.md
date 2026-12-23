@@ -1,8 +1,8 @@
-# SOS and TNG compatibility test for Kinetic Rig 0.9.6
+# SOS and TNG compatibility test for Kinetic Rig 0.9.9
 
 ## Installation
 
-Use the 0.9.6 FOMOD. **Accept defaults** includes medium SOS/TNG bounciness with no added gravity. **Custom** exposes both controls. To let another mod handle these bones, choose **Disabled** under SOS/TNG on the Bounciness screen. Keep your existing provider, meshes, skeleton and configuration. Disable older Kinetic Rig DLL patches when upgrading.
+Use the 0.9.9 FOMOD. **Accept defaults** includes medium SOS/TNG bounciness with no added gravity. **Custom** exposes both controls. To let another mod handle these bones, choose **Disabled** under SOS/TNG on the Bounciness screen. Keep your existing provider, meshes, skeleton and configuration. Disable older Kinetic Rig DLL patches when upgrading.
 
 The new profile detects attached adult humanoid skins with compatible XPMSSE helper parents. It does not require the Native 3BA option. When that option is present, the existing 3BA scene messages pause and resume the helper group. Kinetic Rig never assigns an add-on, changes an actor's size or forces equipment onto an NPC as part of this feature.
 
@@ -19,7 +19,7 @@ For classic SOS, verify the affected NPC's add-on assignment and race eligibilit
 ## Collect evidence
 
 1. Stand near the NPC in third person and aim at them.
-2. In SKSE Menu Framework, open **Kinetic Rig → Physics → Inspect SOS/TNG target**. The player has a separate button. Resume play briefly without moving the crosshair.
+2. In SKSE Menu Framework, open **Kinetic Rig → Physics → Inspect target physics**. The player has a separate button. Resume play briefly without moving the crosshair.
 3. Read the result in Physics or find **SOS/TNG inspection** in KineticRig.log. Verify the reported actor ID. The inspection reads the model again and uses normal rebinding if the skin links have changed. It does not rebuild the actor or modify the save.
 4. Include the diagnostic for the same NPC both with the problematic outfit and without it, together with the provider, version, skeleton and relevant physics mods.
 

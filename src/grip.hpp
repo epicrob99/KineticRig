@@ -73,8 +73,11 @@ inline bool redirect(Arm arm,Frame& body,const Frame* first){
 inline Q endpoint(Arm arm,const SpherePair& shape,float palm){
     auto a=shape.a,b=shape.b;
     // Only extend the built-in wrist capsule. Custom volumes stay verbatim.
-    if(arm==Arm::hand&&palm>4&&a.x==0&&a.y==0&&a.z==0&&a.w==2.15f&&
-       b.x==0&&b.y==4&&b.z==0&&b.w==1.75f&&shape.scale==1)b.y=palm;
+    if(arm==Arm::hand&&a.x==0&&a.y==0&&a.z==0&&a.w==2.15f&&b.x==0&&shape.scale==1){
+        if(palm>7&&b.y==-.7f&&b.z==7&&b.w==2.4f)b.z=palm;
+        // An older winning 00-Contact.ini may still use the original axis.
+        if(palm>4&&b.y==4&&b.z==0&&b.w==1.75f)b.y=palm;
+    }
     return b;
 }
 }

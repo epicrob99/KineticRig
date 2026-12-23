@@ -1,4 +1,4 @@
-param([string]$BinaryDir='build/native096/Release',[string]$Python='python')
+param([string]$BinaryDir='build/native099/Release',[string]$Python='python')
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 Push-Location $root
@@ -8,7 +8,7 @@ try {
     foreach($dir in @('core/SKSE/Plugins','core/KineticRig','core/Scripts','fomod')){
         New-Item -ItemType Directory -Force "$stage/$dir" | Out-Null
     }
-    $out=Join-Path $root 'dist/0.9.6-Bundle'
+    $out=Join-Path $root 'dist/0.9.9-Bundle'
     New-Item -ItemType Directory -Force $out | Out-Null
     Copy-Item "$bin/KineticRig.dll" "$stage/core/SKSE/Plugins"
     & $Python tests/loader.py "$stage/core/SKSE/Plugins/KineticRig.dll"
@@ -29,22 +29,27 @@ try {
     }
     & "$bin/bridge_tests.exe"
     if($LASTEXITCODE){throw "Native bridge tests failed"}
+    & "$bin/checks.exe" --import
+    if($LASTEXITCODE){throw "CBPC import tests failed"}
+    & $Python tests/smp_lab.py
+    if($LASTEXITCODE){throw "SMP lab fixtures failed"}
+    Copy-Item tools/himbo.py,tools/smp_lab.py,migration/SmpStock.json "$stage/core/KineticRig"
     Copy-Item licenses "$stage/core/KineticRig" -Recurse
     Copy-Item examples "$stage/core/KineticRig/Examples" -Recurse
     Copy-Item LICENSE,PRESETS.txt "$stage/core/KineticRig"
-    Copy-Item README.md,VALIDATION.md,PROFILES.md,NATIVE-3BA.md,SCRIPT-AUDIT.md,MOTION-PREVIEW.md,SOS-TNG.md "$stage/core/KineticRig"
+    Copy-Item README.md,PHYSICS-099.md,REGIONAL-PRESETS.md,CBPC-IMPORT.md,VALIDATION.md,PROFILES.md,NATIVE-3BA.md,SCRIPT-AUDIT.md,MOTION-PREVIEW.md,SOS-TNG.md "$stage/core/KineticRig"
     New-Item -ItemType Directory -Force "$stage/core/SKSE/Plugins/KineticRig/Rigs" | Out-Null
     Copy-Item presets "$stage/core/SKSE/Plugins/KineticRig/Presets" -Recurse
     Copy-Item profiles/* "$stage/core/SKSE/Plugins/KineticRig/Rigs"
     Copy-Item assignments "$stage/core/SKSE/Plugins/KineticRig/Assignments" -Recurse
-    Copy-Item settings/KineticRig.ini "$stage/core/SKSE/Plugins"
+    Copy-Item migration "$stage/core/SKSE/Plugins/KineticRig/Migration" -Recurse
+    Copy-Item settings/KineticRig.ini "$stage/core/SKSE/Plugins/KineticRig/Defaults.ini"
     @"
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
-<moduleName>Kinetic Rig 0.9.6</moduleName>
-<requiredInstallFiles><folder source="core" destination=""/></requiredInstallFiles>
+<moduleName>Kinetic Rig 0.9.9</moduleName>
 </config>
 "@ | Set-Content "$stage/fomod/ModuleConfig.xml" -Encoding utf8
-    '<fomod><Name>Kinetic Rig</Name><Author>Kinetic Rig contributors</Author><Version>0.9.6</Version><Description>CPU secondary motion and contacts for Skyrim SKSE</Description></fomod>' | Set-Content "$stage/fomod/info.xml"
+    '<fomod><Name>Kinetic Rig</Name><Author>Kinetic Rig contributors</Author><Version>0.9.9</Version><Description>CPU secondary motion and contacts for Skyrim SKSE</Description></fomod>' | Set-Content "$stage/fomod/info.xml"
     & $Python tools/tune_3ba.py $stage
     if($LASTEXITCODE){throw 'Motion installer generation failed'}
     $schema=Join-Path $root 'external/ModConfig5.0-base.xsd'
@@ -54,7 +59,7 @@ try {
     $xml.XmlResolver=$null
     [void]$xml.Schemas.Add($null,$schema)
     $xml.Validate($null)
-    $archive=Join-Path $out 'KineticRig-0.9.6-FOMOD.zip'
+    $archive=Join-Path $out 'KineticRig-0.9.9-FOMOD.zip'
     Compress-Archive "$stage/*" $archive -Force
     & ./tests/fomod.ps1 -Archive $archive
     $zip=[IO.Compression.ZipFile]::OpenRead($archive)
@@ -62,12 +67,13 @@ try {
         $payload=@{}
         foreach($e in $zip.Entries){$payload[$e.FullName.Replace('\','/')]=$e}
         if(!$payload['core/SKSE/Plugins/KineticRig.dll'] -or ($payload.Keys | Where-Object {$_ -match 'cbp.*\.pex|cbp\.dll|\.psc$|\.esp$'})){throw 'Bad plugin layout'}
-        if($xml.SelectNodes('//plugin').Count -ne 78){throw 'Unexpected installer choices'}
-        if($xml.config.requiredInstallFiles.folder.source -ne 'core'){throw 'Missing core'}
-        foreach($name in @('Scripts/KineticRigNative.pex','SKSE/Plugins/KineticRig/Rigs/12-SOS-TNG.ini','SKSE/Plugins/KineticRig/Rigs/10-3BA.ini','SKSE/Plugins/KineticRig/Rigs/10-UBE.ini','SKSE/Plugins/KineticRig/Rigs/10-Generic.ini','SKSE/Plugins/KineticRig/Rigs/10-BHUNP.ini','SKSE/Plugins/KineticRig/Rigs/00-Contact.ini','SKSE/Plugins/KineticRig/Presets/Medium.ini','SKSE/Plugins/KineticRig/Assignments/00-Armor.ini','SKSE/Plugins/KineticRig/Presets/Gentle.ini','SKSE/Plugins/KineticRig/Presets/Firm.ini','SKSE/Plugins/KineticRig/Assignments/10-Examples.ini')){
+        if($xml.SelectNodes('//plugin').Count -ne 79){throw 'Unexpected installer choices'}
+        if($xml.config.requiredInstallFiles){throw 'All files must be scoped to an install mode'}
+        if($payload.Keys | Where-Object {$_ -match 'SKSE/Plugins/(KineticRig\.ini|KineticRig/User\.ini)$'}){throw 'Personal settings must never ship'}
+        foreach($name in @('SKSE/Plugins/KineticRig/Migration/Stock.txt','Scripts/KineticRigNative.pex','SKSE/Plugins/KineticRig/Rigs/12-SOS-TNG.ini','SKSE/Plugins/KineticRig/Rigs/10-3BA.ini','SKSE/Plugins/KineticRig/Rigs/10-UBE.ini','SKSE/Plugins/KineticRig/Rigs/10-Generic.ini','SKSE/Plugins/KineticRig/Rigs/10-BHUNP.ini','SKSE/Plugins/KineticRig/Rigs/10-HIMBO.ini','SKSE/Plugins/KineticRig/Rigs/00-Contact.ini','SKSE/Plugins/KineticRig/Presets/Medium.ini','SKSE/Plugins/KineticRig/Assignments/00-Armor.ini','SKSE/Plugins/KineticRig/Presets/Gentle.ini','SKSE/Plugins/KineticRig/Presets/Firm.ini','SKSE/Plugins/KineticRig/Assignments/10-Examples.ini')){
             if(!$payload["core/$name"]){throw "Missing required $name"}
         }
-        $r=[IO.StreamReader]::new($payload['core/SKSE/Plugins/KineticRig.ini'].Open())
+        $r=[IO.StreamReader]::new($payload['core/SKSE/Plugins/KineticRig/Defaults.ini'].Open())
         try {$ini=$r.ReadToEnd()} finally {$r.Dispose()}
         if($ini -ne (Get-Content settings/KineticRig.ini -Raw) -or !$ini.Contains('[Physics]') -or !$ini.Contains('[Population]')){throw 'Invalid CPU configuration'}
         foreach($key in @('Actors=256','CombatActors=256','Asynchronous=1','DynamicBudget=1','SBPAuto=1','SBPNPCs=0','RotateHistory=1','LengthTolerancePercent=12','MaxRotationDegrees=12','ResetRotationDegrees=75','ResetDistance=32','RecoveryMs=100','AsyncRotationDegrees=30')){
@@ -97,15 +103,15 @@ try {
     try {
         & "$bin/turns.exe" > "$stage/turns.csv"
         if($LASTEXITCODE){throw 'Packaged preset or turn regression failed'}
-        Copy-Item "$stage/turns.csv" "$root/build/turns-096.csv"
+        Copy-Item "$stage/turns.csv" "$root/build/turns-099.csv"
     } finally {Pop-Location}
     $source="$stage/source"
     New-Item -ItemType Directory -Force $source | Out-Null
-    Copy-Item LICENSE,CMakeLists.txt,PRESETS.txt,README.md,VALIDATION.md,PROFILES.md,NATIVE-3BA.md,SCRIPT-AUDIT.md,MOTION-PREVIEW.md,SOS-TNG.md,src,papyrus,licenses,profiles,presets,settings,assignments,examples $source -Recurse
+    Copy-Item LICENSE,CMakeLists.txt,PRESETS.txt,README.md,PHYSICS-099.md,REGIONAL-PRESETS.md,CBPC-IMPORT.md,VALIDATION.md,PROFILES.md,NATIVE-3BA.md,SCRIPT-AUDIT.md,MOTION-PREVIEW.md,SOS-TNG.md,src,papyrus,licenses,migration,profiles,presets,settings,assignments,examples $source -Recurse
     foreach($folder in 'tests','tools'){
         New-Item -ItemType Directory -Force "$source/$folder" | Out-Null
         Get-ChildItem -LiteralPath $folder -File | Copy-Item -Destination "$source/$folder"
     }
-    Compress-Archive "$source/*" "$out/KineticRig-0.9.6-Source.zip" -Force
-    Get-FileHash "$out/KineticRig-0.9.6-*.zip" | Select-Object Hash,Path
+    Compress-Archive "$source/*" "$out/KineticRig-0.9.9-Source.zip" -Force
+    Get-FileHash "$out/KineticRig-0.9.9-*.zip" | Select-Object Hash,Path
 }finally{Pop-Location}

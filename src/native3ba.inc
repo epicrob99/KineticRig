@@ -126,7 +126,9 @@ void restore(){
     auto prior=nativeOwners.listed;
     for(auto id:prior)if(!snapshot.contains(id)&&nativeOwners.assign(id,false,0))dirty(id,true);
     for(auto id:snapshot)if(nativeOwners.assign(id,true,smp?cfg.groups():0))dirty(id,true);
-    refreshList();queueReset();
+    // Restoring the saved mask changes no equipment. A global SMP reset here
+    // also restarts unrelated wigs and cloth every time a save is loaded.
+    refreshList();
     if(cfg[checks])log(std::format("3BA restored {} assignments, group mask {}, SMP {}, OBody {}",
         snapshot.size(),cfg.groups(),smp,fixInstalled));
 }
@@ -155,7 +157,6 @@ void settings(Settings value,bool initial=false){
     cfg=value;
     if(regroup&&!initial){
         for(ID id:nativeOwners.listed)if(nativeOwners.assign(id,true,smp?cfg.groups():0))dirty(id,true);
-        queueReset();
     }
     if(!cfg.fix(fixInstalled,shared.forceFix))resetAt={};
     store();
@@ -260,13 +261,24 @@ void actorRequest(Actor* actor,int op,int bits){
         message(smp?"Actor filtered by the 3BA gender setting.":"Cannot enable SMP. hdtSMP64.dll is not loaded.");return;
     }
     auto wanted=on?items[cfg.armor(player)]:nullptr;
+    // Preflight before resetting bones, unequipping items or changing the list.
+    if(wanted){
+        auto slot=blockedSlot(wanted->GetSlotMask().underlying(),items,[&](unsigned part){
+            return actor->GetWornArmor(static_cast<RE::BGSBipedObjectForm::BipedObjectSlot>(part));
+        });
+        if(slot){
+            message(std::format("3BA slot {} is occupied. Choose another collision armor slot. Assignment retained.",slot));
+            return;
+        }
+    }
     if(on&&cfg[reset])resetBones(id,cfg.groups());
     if(!equip(actor,wanted)){
         if(worn!=wanted)equip(actor,worn);
-        message("3BA equipment change failed. Assignment retained.");return;
+        message("3BA switch failed. Check slot conflicts or choose another slot. Assignment retained.");return;
     }
     if(listed!=on&&!syncList(actor,on)){equip(actor,worn);return;}
-    nativeOwners.assign(id,on,on?cfg.groups():0);dirty(id,true);queueReset();
+    nativeOwners.assign(id,on,on?cfg.groups():0);dirty(id,true);
+    if(worn!=wanted)queueReset();
     if(cfg[notifications]){
         auto name=actor->GetName();
         auto info=std::format("{}: {}",name?name:"Actor",on?"3BA SMP":"Kinetic Rig");

@@ -22,7 +22,7 @@ struct Fake final:IImGuiVRHelperInterface001{
     float x=0,y=0;
     uint32_t GetBuildNumber()override{return 1;}
     uint32_t RegisterClient(const char* name,const char* version,OnFrameFn fn,void* user,uint32_t flags)override{
-        require(std::string(name)=="Kinetic Rig"&&std::string(version)=="0.9.6","unexpected identity");
+        require(std::string(name)=="Kinetic Rig"&&std::string(version)=="0.9.9","unexpected identity");
         require(flags&kClientFlag_RendersOnFocus,"Quick Select disabled");
         ++registrations;receive=fn;data=user;return 42;
     }

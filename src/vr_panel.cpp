@@ -75,7 +75,7 @@ struct Panel {
         ImGui::SetNextWindowPos({0,0});
         ImGui::SetNextWindowSize(size);
         if(ImGui::Begin("Kinetic Rig",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove)){
-            ImGui::TextUnformatted("Kinetic Rig  0.9.6");
+            ImGui::TextUnformatted("Kinetic Rig  0.9.9");
             if(ImGui::BeginTabBar("Sections")){
                 for(size_t i=0;i<draw.size();++i){
                     if(!draw[i]||!ImGui::BeginTabItem(labels[i]))continue;
@@ -141,7 +141,7 @@ bool connect(Subscribe subscribe,Sections sections,Log log){
     if(p.client.IsConnected())return true;
     p.draw=sections;
     p.log=log;
-    if(!p.client.Connect("Kinetic Rig","0.9.6",api::kClientFlag_RendersOnFocus|api::kClientFlag_OwnCursor))return false;
+    if(!p.client.Connect("Kinetic Rig","0.9.9",api::kClientFlag_RendersOnFocus|api::kClientFlag_OwnCursor))return false;
     if(subscribe(event)<=0){
         p.client.Disconnect();
         return false;

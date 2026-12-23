@@ -20,6 +20,8 @@
 #include "RE/T/TESNPC.h"
 #include "RE/T/TESRace.h"
 #include "RE/T/TESObjectARMO.h"
+#include "RE/T/TESObjectARMA.h"
+#include "RE/C/ConcreteFormFactory.h"
 #include "RE/S/ScriptEventSourceHolder.h"
 #include "RE/T/TESEquipEvent.h"
 #include "RE/B/BGSKeyword.h"
@@ -32,6 +34,7 @@
 #include "RE/N/NiSkinInstance.h"
 #include "RE/N/NiSkinData.h"
 #include "fit.hpp"
+#include "compat.hpp"
 #include "grip.hpp"
 #include "options_ui.hpp"
 #include "vr_panel.hpp"
@@ -39,6 +42,8 @@
 #include "scheduler.hpp"
 #include "motion_check.hpp"
 #include "live_files.hpp"
+#include "region_editor.hpp"
+#include "smp_maps.hpp"
 #include "RE/B/BSTimer.h"
 #include "sbp.hpp"
 #include "startup_log.hpp"
@@ -77,12 +82,23 @@ using Array=std::vector<float>;
 using VM=RE::BSScript::IVirtualMachine;
 constexpr auto script="KineticRigNative";
 const std::filesystem::path plugins="Data/SKSE/Plugins";
-auto ini(){return std::filesystem::absolute(plugins/"KineticRig.ini").wstring();}
 StartupLog journal;
 std::atomic_bool startupComplete=false;
 void log(std::string line){journal.record(line);}
 bridge::Owners nativeOwners;
 #include "mesh.inc"
+#include "runtime_filters.inc"
+#include "smp_runtime.inc"
+#include "gt_preview.inc"
+// An XPMSSE skeleton can have dozens of empty MOV placement nodes.
+// Reserve motion jobs only for branches currently carrying a mesh.
+bool equippedGeometry(Object* object,unsigned depth=0){
+    if(!object||depth>10)return false;
+    if(object->AsGeometry())return true;
+    if(auto node=object->AsNode())for(auto& child:node->GetChildren())
+        if(child&&equippedGeometry(child.get(),depth+1))return true;
+    return false;
+}
 struct Bone {
     grip::Arm arm=grip::Arm::none;
     SpherePair authored{};
@@ -98,6 +114,15 @@ struct Bone {
     bool breast=false;
     static inline std::bitset<BONES> occupied;
     static inline unsigned nextFree=0;
+    static inline unsigned activeAttachments=0;
+    bool attachment=false,equipment=false;
+    Object* boundParent=nullptr;
+    float originalDrive=1;
+    void freeSlot(){
+        if(slot<0)return;
+        if(attachment)--activeAttachments;
+        occupied.reset(slot);slot=-1;
+    }
     void reserve(){
         for(unsigned step=0;step<BONES;++step){
             auto i=(nextFree+step)%BONES;
@@ -118,13 +143,14 @@ struct Bone {
         object->UpdateDownwardPass(data,0);
     }
     void release(){
-        if(!applied||!object||!object->parent)return;
+        if(!applied)return;
+        if(!object||!object->parent||object->parent!=boundParent){applied=false;return;}
         if(object->local.translate==last.translate)object->local.translate=base.translate;
         if(object->local.rotate==last.rotate)object->local.rotate=base.rotate;
         applied=false;update();
     }
     void apply(const Pose& out,const Body& job,bool fresh=true){
-        if(out.offset.w<0){release();return;}
+        if(!object->parent||object->parent!=boundParent||!compat::safePose(out)){release();return;}
         if(fresh)held={job.basis,job.target,out};
         auto& current=object->local;
         RE::NiMatrix3 rotation;
@@ -140,6 +166,10 @@ struct Bone {
 struct Skeleton {
     RE::NiPointer<Object> root;
     std::vector<Bone> bones;
+    std::vector<Text> absentAttachments;
+    std::vector<Text> emptyEquipment;
+    compat::Owner smpOwner=compat::Owner::local;
+    int chestPercent=-1;
     ActorInfo info{};
     addon::Links addonLinks;
     std::optional<SliderSettings> sliders;
@@ -149,6 +179,18 @@ struct Skeleton {
     int detail=0;
     Clock::time_point nextMesh{};
     unsigned fitted=0;
+    void sizeResponse(int percent,unsigned& serial){
+        if(percent==chestPercent)return;
+        chestPercent=percent;
+        // Start from the immutable authored coefficient. Rotate the token
+        // so queued packets and the capture cache cannot reuse the old fit.
+        for(auto& b:bones)if(b.breast){
+            b.rule.body.response.z=b.originalDrive*(percent<0?1.f:percent*.01f);
+            b.release();
+            if(b.slot>=0)b.token=serial=serial%16000000+1;
+        }
+        resync=true;
+    }
     std::string detected;
     void refit(const LiveMesh& mesh,float strength){
         fitted=0;
@@ -164,20 +206,23 @@ struct Skeleton {
         // rule.moving is eligibility. A reserved slot means KR owns motion now.
         // Source colliders continue following the animation or external owner.
         mask.sync(bones,[&](Bone& b){
+            // Reserve room for all 26 standard jobs on each of 256 actors.
+            if(b.attachment&&Bone::activeAttachments>=BONES-26*actorLimit)return;
             b.reserve();
+            if(b.attachment)++Bone::activeAttachments;
             b.token=serial=serial%16000000+1;
             moving.emplace(b.object.get(),size_t(&b-bones.data()));
         },[&](Bone& b){
             b.release();
             moving.erase(b.object.get());
-            Bone::occupied.reset(b.slot);
-            b.slot=-1;
+            b.freeSlot();
         });
         resync=false;
     }
-    void clear(){
-        for(auto& b:bones){b.release();if(b.slot>=0)Bone::occupied.reset(b.slot);}
-        moving.clear();bones.clear();root.reset();dirty=true;external=false;
+    void clear(bool restore=true){
+        for(auto& b:bones){if(restore)b.release();b.freeSlot();}
+        moving.clear();bones.clear();absentAttachments.clear();emptyEquipment.clear();
+        root.reset();dirty=true;external=false;smpOwner=compat::Owner::local;chestPercent=-1;
     }
     // A simulated ancestor may still carry our previous output. Recompose
     // through the animation's local transforms without touching the scene.
@@ -201,7 +246,7 @@ struct Skeleton {
     }
     void capture(){
         // Paused targets without a source shape have no work this frame.
-        auto needed=[&](const Bone& b){return (b.slot>=0||(collisions&&b.rule.source))&&b.object->parent;};
+        auto needed=[&](const Bone& b){return (b.slot>=0||(collisions&&b.rule.source))&&b.object->parent==b.boundParent;};
         for(auto& b:bones)if(needed(b))b.capture();
         for(auto& b:bones)if(needed(b)){
             b.parentWorld=neutral(b.object->parent);
@@ -212,9 +257,14 @@ struct Skeleton {
 struct State {
     PendingSettings writes;
     std::wstring settingsFile;
+    // Never mix new slider units into legacy or unknown-version files if
+    // publication failed. Ordinary write errors still use the retry queue.
+    bool saveSetting(const wchar_t* section,const wchar_t* key,const wchar_t* value)const{
+        return !settingsFile.empty()&&WritePrivateProfileStringW(section,key,value,settingsFile.c_str())!=0;
+    }
     void flushSettings(bool force=false){
         writes.flush([&](auto section,auto key,auto value){
-            return WritePrivateProfileStringW(section,key,value,settingsFile.c_str())!=0;
+            return saveSetting(section,key,value);
         },force);
     }
     std::atomic_bool active=false,reload=false,enabled=true;
@@ -225,6 +275,9 @@ struct State {
     std::string lastSample;
     std::atomic<const char*> playerNotice{""};
     PresetPicker picker;
+    RegionEditor editor;
+    std::atomic_bool editorPending=false;
+    Clock::time_point nextTargets{};
     FileBrowser browser;
     std::atomic_bool filePending=false;
     RegionalDefaults menuRegions,liveRegions;
@@ -234,6 +287,15 @@ struct State {
     bool sampling=false;
     std::atomic<Schedule> mode=Schedule::asynchronous;
     std::atomic_bool usingQueue=true,autoSbp=true,dynamic=true;
+    std::atomic_bool adaptChest=false,autoSmp=true,sceneChanged=false,inspectBodies=false;
+    std::atomic_int playerChest=-1,smpCount=0;
+    bool smpLoaded=false,gtInstalled=false,shapeInstalled=false;
+    SmpRuntime smp;
+    GTPreview gtPreview;
+    std::atomic_int gtRequest=0;
+    std::string gtResult;
+    std::atomic_bool resetPlayer=false;
+    Clock::time_point resumeAfter{};
     std::atomic_int normal=actorLimit,combat=actorLimit,fps=60,budgetUs=1500,npcSlots=0,npcRange=480;
     std::atomic_int workerUs=0,directUs=0,poseUs=0,frameUs=0,pressure=0,cap=0,delegated=0;
     std::atomic_uint dropped=0,missed=0;
@@ -254,14 +316,18 @@ struct State {
     std::atomic_bool optionsChanged=false;
     void settings(){
         std::lock_guard lock(guard);
+        breastScale=configs.breastMotion;dragScale=configs.breastDamping;contactScale=configs.contactStrength;
         if(!optionsChanged)menuOptions=configs;
         menuRegions=configs.regions;
         safety=configs.safety;compiled=Guards(safety);
         mode=configs.adaptive?Schedule::adaptive:configs.async?Schedule::asynchronous:Schedule::direct;
         normal=configs.normalCount;combat=configs.combatCount;fps=configs.targetFPS;budgetUs=configs.mainBudgetUs;
         dynamic=configs.dynamicBudget;autoSbp=configs.sbpAuto;npcRange=configs.sbpRange;npcSlots=configs.sbpNPCs;
+        adaptChest=configs.adaptChest;autoSmp=configs.smpAuto;
     }
     std::atomic_int nodes=0,actors=0,contacts=0,elapsed=0;
+    std::atomic_int playerReceivers=0,npcReceivers=0;
+    std::atomic_uint playerHitFrames=0,npcHitFrames=0;
     std::atomic_uint handoffUpdates=0,bindings=0;
     std::mutex guard;
     std::string status="Waiting for a game";
@@ -271,6 +337,7 @@ struct State {
     std::map<std::string,int> labels;
     std::map<std::string,RE::TESFaction*> factions;
     Assignments assignments;
+    bool measureZones=false;
     std::map<Id,RE::TESFaction*> assignmentFactions;
     std::atomic_int breastScale=100,contactScale=100,dragScale=100;
     unsigned ticks=0;
@@ -307,6 +374,24 @@ struct State {
             report=std::format("Actor {:08X} / slot 52 / {}\n",id,item);
             if(auto at=crowd.find(id);at!=crowd.end()){
                 auto& rig=at->second;
+                auto& info=rig.info;
+                auto owner=info.motionOff?"rules disabled":rig.external?"SBP":rig.smpOwner==compat::Owner::gt?
+                    "GT":rig.smpOwner==compat::Owner::shape?"Shape SMP":"Kinetic Rig / per-node masks";
+                report+=std::format("{} / {} / {} / {} fitted / {}\n",info.body,armorNames.at(info.armor),
+                    owner,rig.fitted,info.preset.empty()?"installed settings":info.preset);
+                if(info.body=="himbo")report+=std::format("HIMBO helpers with weights {}/11\n",std::popcount(info.himboMask));
+                for(size_t i=0;i<regionNames.size();++i){
+                    int active=0,receivers=0,sources=0,total=0;
+                    for(auto& b:rig.bones)if(regional::region(b.rule.profile)==int(i)){
+                        ++total;active+=b.slot>=0;
+                        sources+=b.rule.source&&!b.rule.geometry.empty();
+                        receivers+=b.slot>=0&&b.rule.affected&&!b.rule.geometry.empty();
+                    }
+                    if(!total&&info.regional[i].empty())continue;
+                    report+=std::format("{} {}/{} active, {} receivers, {} sources / {}{}\n",regionNames[i],active,total,
+                        receivers,sources,info.regional[i].empty()?"inherited":info.regional[i],
+                        info.sizes[i]<0?"":std::format(" / size {:.0f}%",100*info.sizes[i]));
+                }
                 auto moving=std::ranges::count_if(rig.bones,[](auto& b){return b.slot>=0&&addon::bit(b.rule.name);});
                 report+=std::format("Skin nodes {} / linked helpers {} / active {} / SMP mask {:02X}\n",
                     std::popcount(rig.addonLinks.skin),std::popcount(rig.addonLinks.linked),moving,addonSmp);
@@ -320,7 +405,7 @@ struct State {
                 else report+="Kinetic Rig helper motion active.";
             }else report+="Outside the current physics population. Move closer and try again.";
         }
-        log("SOS/TNG inspection / "+report);
+        log("Regional physics inspection / "+report);
         std::lock_guard lock(guard);addonReport=std::move(report);
     }
     grip::Policy gripPolicy;
@@ -329,16 +414,63 @@ struct State {
     void readGrip(){
         gripPolicy={};
         gripSources=-1;
-        if(!GetModuleHandleW(L"GRIP.dll")||!GetPrivateProfileIntW(L"GRIP",L"Enabled",1,ini().c_str()))return;
+        if(!GetModuleHandleW(L"GRIP.dll")||!configs.gripEnabled)return;
         std::ifstream file(plugins/"GRIP.ini");
         if(!file){log("GRIP.dll loaded without GRIP.ini. Keeping body contacts.");return;}
         bool fullBody=GetModuleHandleW(L"ImprovedCameraSE.dll")||GetModuleHandleW(L"EnhancedCamera.dll")||GetModuleHandleW(L"IFPV.dll");
-        bool match=GetPrivateProfileIntW(L"GRIP",L"MatchPalm",1,ini().c_str())!=0;
-        gripPolicy=grip::read(file,fullBody,match);
+        gripPolicy=grip::read(file,fullBody,configs.matchPalm);
         log(std::format("GRIP Touch {}. First person uses {}. Active palm offset {:.1f}.",
             gripPolicy.active?"enabled":"disabled",gripPolicy.firstPerson?"first-person arms":"body arms",gripPolicy.palm));
     }
     Library configs;
+    cbpc::Attachments attachments;
+    bool dynamicHair=false;
+    void readAttachments(){
+        dynamicHair=GetModuleHandleW(L"DynamicHairPhysics.dll")!=nullptr;
+        smpLoaded=GetModuleHandleW(L"hdtSMP64.dll")!=nullptr;
+        smp.reload(resolveRecord,smpLoaded);
+        auto handler=RE::TESDataHandler::GetSingleton();
+        gtInstalled=handler&&handler->LookupModByName("HDT SMP Object - Simple.esp");
+        shapeInstalled=handler&&handler->LookupModByName("ShapePhysicsUnified.esp");
+        log(std::format("SMP detection {} | Shape Physics {} | GT Softbody {} | size adaptation {}",
+            smpLoaded,shapeInstalled,gtInstalled,adaptChest.load()));
+        try{
+            attachments.load(plugins/"KineticRig",configs.attachmentFile);
+        }catch(const std::exception& ex){
+            attachments={};log(std::string("[WARN] Attachments disabled. ")+ex.what());
+        }
+        log(std::format("Attachments {} | Dynamic Hair Physics {} | hdtSMP64 {}",
+            attachments.file.empty()?"off":attachments.file,dynamicHair,GetModuleHandleW(L"hdtSMP64.dll")!=nullptr));
+    }
+    compat::Owner bodyOwner(Actor* actor,Object* root) const {
+        if(gtPreview.owns(actor))return compat::Owner::gt;
+        if(!autoSmp||!smpLoaded||(!gtInstalled&&!shapeInstalled))return compat::Owner::local;
+        auto worn=[&](int slot){
+            return actor->GetWornArmor(static_cast<RE::BGSBipedObjectForm::BipedObjectSlot>(1u<<(slot-30)),true);
+        };
+        auto record=[](RE::TESObjectARMO* item,auto match){
+            if(!item)return false;
+            auto file=item->GetFile(0);
+            return file&&match(lower(std::string(file->GetFilename())),item->GetLocalFormID());
+        };
+        bool gt=gtInstalled&&(record(worn(32),compat::gtBody)||root->GetObjectByName(Text("Softbody"))||
+                              root->GetObjectByName(Text("GTC")));
+        bool controller=false,native=false;
+        if(shapeInstalled&&!gt)for(int slot:{48,50,51,60}){
+            auto item=worn(slot);if(!item)continue;
+            if(record(item,compat::controller)){
+                controller=true;
+                native=nativeOwners.listed.contains(actor->GetFormID())||bool(nativeOwners.mask(actor->GetFormID())&bridge::all);
+                break;
+            }
+            for(auto addon:item->armorAddons)if(addon){
+                auto path=addon->bipedModels[1].GetModel();
+                if(path&&compat::model(path)){controller=true;break;}
+            }
+            if(controller)break;
+        }
+        return compat::owner(smpLoaded,gtInstalled,gt,shapeInstalled,controller,native);
+    }
     std::unique_ptr<Solver> solver;
     std::unique_ptr<Solver> retiredSolver;
     std::unique_ptr<Pipeline> pipeline;
@@ -352,7 +484,10 @@ struct State {
     HANDLE timer{};
     void clear(){
         ++epoch;for(auto& [id,s]:crowd)s.clear();crowd.clear();
-        nodes=actors=contacts=delegated=full=medium=low=fittedNodes=playerFits=0;
+        nodes=actors=contacts=delegated=full=medium=low=fittedNodes=playerFits=smpCount=0;
+        playerReceivers=npcReceivers=0;
+        playerHitFrames=npcHitFrames=0;
+        playerChest=-1;
         workerUs=directUs=elapsed=poseUs=frameUs=pressure=cap=0;
         then=lastAppliedPost={};governor={};lastFrame=0;
         delivery={};sampling=false;
@@ -392,6 +527,7 @@ struct State {
             case RE::FormType::Class:return {Target::npcClass,id};
             case RE::FormType::Faction:return {Target::faction,id};
             case RE::FormType::Armor:return {Target::armor,id};
+            case RE::FormType::Race:return {Target::race,id};
             case RE::FormType::Keyword:return {Target::keyword,id};
             default:return {};
             }
@@ -411,6 +547,11 @@ struct State {
         indexForms();
     }
     void indexForms(){
+        measureZones=false;
+        for(auto& c:assignments.conditions)if(c.region>=0)
+            if(auto file=findPreset(configs,c.output);file&&file->shapeSteps){measureZones=true;break;}
+        if(!assignments.morphNames.empty()&&!morphs::api)log("RaceMenu morph service unavailable. Skipping morph rules.");
+        if(assignments.scenes&&!scenes::available)log("OStim unavailable. Scene assignments inactive.");
         factions.clear();assignmentFactions.clear();
         auto handler=RE::TESDataHandler::GetSingleton();
         if(!handler)return;
@@ -443,7 +584,7 @@ struct State {
         return winner;
     }
     void bind(Actor* actor,Object* root,Skeleton& rig,ActorInfo info){
-        rig.clear();rig.root.reset(root);rig.info=info;
+        rig.clear(rig.root.get()==root);rig.root.reset(root);rig.info=info;
         rig.sliders.reset();
         if(auto file=findPreset(configs,info.preset);file&&file->matches(info))rig.sliders=file->sliders;
         Options options;
@@ -452,14 +593,27 @@ struct State {
         // Keep eligible bones cached even when the first bind is in SMP mode.
         MotionMask mask;
         mask.stopped.swap(options.stopped);
-        const auto rules=configs.bind(info,options);
+        auto rules=configs.bind(info,options);
+        const auto bodyCount=rules.size();
+        if(!attachments.file.empty()){
+            auto extra=attachments.bind(info,dynamicHair);
+            rules.insert(rules.end(),extra.begin(),extra.end());
+        }
         std::set<Object*> bound;
         bool left3=root->GetObjectByName(Text("L Breast01"))!=nullptr;
         bool right3=root->GetObjectByName(Text("R Breast01"))!=nullptr;
-        for(auto& r:rules){
-            auto obj=root->GetObjectByName(Text(r.name));
-            if(!obj||!obj->parent||obj==root||!bound.insert(obj).second)continue;
+        for(size_t index=0;index<rules.size();++index){
+            auto& r=rules[index];
+            bool extra=index>=bodyCount;
+            Text name(r.name);
+            auto obj=root->GetObjectByName(name);
+            bool equipment=extra&&r.profile.starts_with("attachment.equipment.");
+            if(equipment&&obj&&!equippedGeometry(obj)){rig.emptyEquipment.push_back(name);continue;}
+            if(!obj&&extra)rig.absentAttachments.push_back(name);
+            if(!obj||!obj->parent||obj==root||(extra&&!obj->AsNode())||!bound.insert(obj).second)continue;
             Bone bone;bone.rule=r;bone.region=RegionalDefaults::index(r.profile);bone.object.reset(obj);
+            bone.attachment=extra;bone.equipment=equipment;bone.boundParent=obj->parent;
+            bone.originalDrive=r.body.response.z;
             bone.key=lower(r.name);
             if(info.player&&r.source)bone.arm=grip::classify(bone.key);
             if(r.fit&&!r.geometry.empty())bone.authored=r.geometry.front();
@@ -470,7 +624,7 @@ struct State {
                     return other.moving&&other.name.starts_with(key=="npc l breast"?"L Breast0":"R Breast0");});
                 if(mappedChain||info.body=="3ba"||info.body=="ube"||info.body=="bhunp")bone.rule.moving=false;
             }
-            bone.breast=key.find("breast")!=std::string::npos;
+            bone.breast=!extra&&key.find("breast")!=std::string::npos;
             if(r.source||r.affected)bone.label=label(key);
             for(auto& name:r.ignoreSelf)exclude(bone.rule.body,label(name),true);
             for(auto& name:r.ignore)exclude(bone.rule.body,label(name),false);
@@ -491,7 +645,13 @@ struct State {
             playerStatus=std::format("Player {} / {} {} / {}",info.body,armorNames.at(info.armor),
                 info.armor?(info.revealing?"revealing":"covered"):"",
                 info.motionOff?"off":info.preset.empty()?"default":info.preset);
+            for(size_t i=0;i<info.regional.size();++i)if(!info.regional[i].empty())
+                playerStatus+=std::format("\n{} / {}",regionNames[i],info.regional[i]);
             for(auto& f:configs.profiles)if(f.matches(info))playerStatus+=" / "+f.name;
+            if(!attachments.file.empty()){
+                auto activeCount=std::ranges::count_if(rig.bones,[](auto& b){return b.attachment&&b.slot>=0;});
+                playerStatus+=std::format("\nImported attachments / {} active, {} absent, {} empty mounts",activeCount,rig.absentAttachments.size(),rig.emptyEquipment.size());
+            }
         }
         if(configs.trace||info.player){
             log(std::format("Actor {:08X} weight {:.1f} armor {} moving {}",actor->GetFormID(),
@@ -502,8 +662,15 @@ struct State {
             log(std::format("  Armor {:08X} {} {} effective {}",info.armorID,armorNames.at(info.armor),
                 info.armor?(info.revealing?"revealing":"covered"):"",
                 info.motionOff?"off":info.preset.empty()?"default":info.preset));
+            for(size_t i=0;i<info.regional.size();++i)if(!info.regional[i].empty())
+                log(std::format("  Region {} / {}",regionNames[i],info.regional[i]));
             log("Body "+info.body+" race "+info.race+" plugin "+info.racePlugin);
             for(auto& profile:configs.profiles)if(profile.matches(info))log("  Applied "+profile.name);
+            if(!attachments.file.empty()){
+                auto activeCount=std::ranges::count_if(rig.bones,[](auto& b){return b.attachment&&b.slot>=0;});
+                log(std::format("  Imported attachments {} active, {} absent, {} empty mounts",activeCount,rig.absentAttachments.size(),rig.emptyEquipment.size()));
+                for(auto& b:rig.bones)if(b.attachment&&b.slot>=0)log("  Attachment "+b.rule.name);
+            }
             for(auto& b:rig.bones)if(b.breast&&b.slot>=0){
                 auto& body=b.rule.body;
                 log(std::format("  {} [{}] gain {:.3f}/{:.3f}/{:.3f} dragZ {:.2f} exclusions {}",
@@ -524,9 +691,12 @@ struct State {
             auto worn=outfit(actor);
             int gear=int(worn.tier);
             bool equipmentChanged=rig.info.armor!=gear||rig.info.armorID!=worn.id||rig.info.revealing!=worn.revealing;
+            if(rig.dirty||rig.root.get()!=root||equipmentChanged)smp.queue(actor->GetFormID(),now);
             auto* race=actor->GetRace();
             auto editor=race?race->GetFormEditorID():nullptr;
             ActorInfo info{base->GetSex()==RE::SEX::kFemale,player,std::clamp(base->weight/100.f,0.f,1.f),gear,editor?editor:""};
+            info.unique=base->IsUnique();info.teammate=actor->IsPlayerTeammate();
+            if(race){info.raceID=race->GetFormID();if(auto name=race->GetName())info.raceName=name;}
             if(race&&race->GetFile(0))info.racePlugin=race->GetFile(0)->GetFilename();
             bool triple=root->GetObjectByName(Text("L Breast01"))&&root->GetObjectByName(Text("R Breast01"));
             LiveMesh mesh;
@@ -534,16 +704,32 @@ struct State {
             if(rig.root.get()!=root||rig.info.race!=info.race)rig.detected.clear();
             if(inspectMesh){
                 mesh.inspectAddon=(addonAllowed||addonSmp)&&eligible(actor);
-                if(info.female||mesh.inspectAddon)mesh.find(root);
+                mesh.inspectMale=!info.female&&eligible(actor);
+                mesh.find(root);
                 rig.addonLinks=mesh.links;
             }
             info.addonMask=rig.addonLinks.usable(addonAllowed);
-            if(inspectMesh&&info.female){
-                if(!mesh.family.empty())rig.detected=mesh.family;
+            info.himboMask=inspectMesh?mesh.maleWeights:rig.info.himboMask;
+            if(inspectMesh){
+                if(!info.female)rig.detected=mesh.family=="himbo"?"himbo":"";
+                else if(!mesh.family.empty()&&mesh.family!="himbo")rig.detected=mesh.family;
                 else if(!gear)rig.detected.clear();
             }
             info.body=player?configs.playerBody:configs.defaultBody;
-            if(info.body.empty()||info.body=="auto")info.body=rig.detected.empty()?detectBody(info.race,info.racePlugin,triple):rig.detected;
+            if(!info.female){
+                if(info.body=="himbo"||rig.detected=="himbo")info.body="himbo";
+                else if(info.body.empty()||info.body=="auto")info.body="generic";
+            }else if(info.body.empty()||info.body=="auto"||info.body=="himbo")
+                info.body=rig.detected.empty()?detectBody(info.race,info.racePlugin,triple):rig.detected;
+            if(measureZones){
+                if(!inspectMesh)info.sizes=rig.info.sizes;
+                else mesh.measureZones(root,info);
+            }
+            for(auto id:assignments.keywordIDs)if(auto k=RE::TESForm::LookupByID<RE::BGSKeyword>(id))
+                if(base->HasKeyword(k)||(race&&race->HasKeyword(k)))info.keywords.insert(id);
+            morphs::query(actor,info,assignments);
+            if(assignments.scenes&&(player||squared<=float(configs.collisionDistance*configs.collisionDistance)))
+                scenes::inspect(actor,info,now);
             for(auto& [key,f]:factions)if(actor->IsInFaction(f))info.factions.insert(key);
             auto member=[&](Id id){
                 auto it=assignmentFactions.find(id);
@@ -562,19 +748,32 @@ struct State {
                 std::lock_guard lock(guard);
                 if(!picker.pending)picker.feedback=std::move(feedback);
             }else assignments.applyConditions(info,actor->GetFormID(),base->GetFormID(),job,member);
-            if(rig.dirty||rig.root.get()!=root||equipmentChanged||rig.info.addonMask!=info.addonMask||rig.info.motionOff!=info.motionOff||
-               rig.info.individual!=info.individual||rig.info.preset!=info.preset||rig.info.factions!=info.factions||rig.info.weight!=info.weight||
+            if(rig.dirty||rig.root.get()!=root||equipmentChanged||rig.info.sizes!=info.sizes||rig.info.himboMask!=info.himboMask||rig.info.addonMask!=info.addonMask||rig.info.motionOff!=info.motionOff||
+               rig.info.regional!=info.regional||rig.info.individual!=info.individual||rig.info.preset!=info.preset||rig.info.factions!=info.factions||rig.info.weight!=info.weight||
                rig.info.race!=info.race||rig.info.body!=info.body||rig.info.racePlugin!=info.racePlugin||rig.info.female!=info.female||
-               std::ranges::any_of(rig.bones,[&](auto& b){return root->GetObjectByName(Text(b.rule.name))!=b.object.get();}))
+               std::ranges::any_of(rig.absentAttachments,[&](auto& name){return root->GetObjectByName(name)!=nullptr;})||
+               std::ranges::any_of(rig.emptyEquipment,[&](auto& name){return equippedGeometry(root->GetObjectByName(name));})||
+               std::ranges::any_of(rig.bones,[&](auto& b){return b.object->parent!=b.boundParent||
+                    root->GetObjectByName(Text(b.rule.name))!=b.object.get()||(b.equipment&&!equippedGeometry(b.object.get()));}))
             {
                 auto conflict=assignments.explain(info,worn,actor->GetFormID(),base->GetFormID(),job,member,
                                                   preview?playerChoice:std::string{});
                 if(!conflict.empty())log("[WARN] Preset conflict | "+conflict);
                 bind(actor,root,rig,info);
-                if(!inspectMesh&&info.female)mesh.find(root);
+                if(!inspectMesh&&(info.female||info.body=="himbo"))mesh.find(root);
                 inspectMesh=true;
             }
+            auto owner=(info.female||info.body=="himbo")?bodyOwner(actor,root):compat::Owner::local;
+            if(owner!=rig.smpOwner){
+                if(!inspectMesh){mesh.find(root);inspectMesh=true;}
+                rig.smpOwner=owner;rig.resync=true;
+                if(configs.trace||player)log(std::format("Body owner {:08X} / {}",actor->GetFormID(),
+                    owner==compat::Owner::gt?"GT Softbody":owner==compat::Owner::shape?"Shape Physics SMP":"standard rules"));
+            }
             if(inspectMesh){
+                int percent=adaptChest&&info.female&&mesh.skin&&owner==compat::Owner::local?LiveMesh::measure(mesh.skin.get()):-1;
+                rig.sizeResponse(percent,serial);
+                if(player)playerChest=percent;
                 rig.refit(mesh,configs.mesh?configs.fitStrength:0);
                 rig.nextMesh=now+std::chrono::milliseconds(configs.meshInterval*(1+rig.detail));
                 if(configs.trace)log(std::format("Mesh {:08X} {} vertices {} fitted {}",actor->GetFormID(),mesh.family,mesh.count,rig.fitted));
@@ -585,11 +784,12 @@ struct State {
         bool external=owners.take(actor->GetFormID(),player,rig.info.female,rig.info.body,squared);
         if(rig.resync||rig.external!=external){
             MotionMask mask;
-            if(external)mask.set("",false);
-            else{
+            {
                 std::lock_guard lock(guard);
                 if(auto it=controls.find(actor->GetFormID());it!=controls.end())mask=it->second;
             }
+            for(auto& b:rig.bones)if(!b.attachment&&
+                (external||rig.smpOwner!=compat::Owner::local||(b.breast&&rig.chestPercent==0)))mask.set(b.key,false);
             bridge::merge(mask,nativeOwners.mask(actor->GetFormID()));
             rig.external=external;
             auto before=rig.moving.size();
@@ -599,9 +799,13 @@ struct State {
         }
         if(player){
             const char* notice="";
-            if(rig.info.motionOff)notice="Active rules disable player motion.";
-            else if(rig.external)notice="Soft Body Physics owns player motion.";
-            else if(!rig.info.female)notice=rig.info.addonMask?"SOS/TNG helpers detected.":"No compatible add-on motion detected.";
+            if(rig.smpOwner==compat::Owner::gt)notice="GT Softbody owns body motion.";
+            else if(rig.smpOwner==compat::Owner::shape)notice="Shape Physics SMP controller owns body motion.";
+            else if(rig.chestPercent==0)notice="Flat chest detected. Breast physics paused.";
+            else if(rig.info.motionOff)notice="Active rules disable body motion.";
+            else if(rig.external)notice="Soft Body Physics owns body motion.";
+            else if(!rig.info.female&&rig.info.body=="himbo"&&!rig.info.himboMask)notice="HIMBO detected without helper weights. Check the active body mesh.";
+            else if(!rig.info.female&&rig.info.body!="himbo")notice=rig.info.addonMask?"SOS/TNG helpers detected.":"No compatible add-on motion detected.";
             else if(rig.moving.empty())notice="No active player bones. Check the body rig and SMP ownership.";
             else if(!std::ranges::any_of(rig.bones,[](const Bone& b){return b.breast&&b.slot>=0;}))
                 notice="No active chest bones. Check the skeleton and SMP ownership.";
@@ -619,7 +823,11 @@ struct State {
         auto statusNow=autoSbp.load()?sbp.load():SbpStatus::off;
         if(previous!=statusNow){previous=statusNow;log(std::string("SBP ")+sbpText(statusNow));}
         owners={statusNow==SbpStatus::sampled,npcSlots.load(),npcRange.load()};
-        for(auto& [id,s]:crowd)s.seen=false;
+        bool inspect=inspectBodies.exchange(false);
+        for(auto& [id,s]:crowd){
+            s.seen=false;
+            if(inspect){s.inspect={};s.nextMesh={};}
+        }
         {
             std::lock_guard lock(guard);
             input.data->guards=compiled;liveRegions=menuRegions;
@@ -631,7 +839,10 @@ struct State {
             for(auto id:meshUpdates)if(auto it=crowd.find(id);it!=crowd.end()){
                 it->second.nextMesh={};it->second.inspect={};
             }
-            for(auto id:outfitUpdates)if(auto it=crowd.find(id);it!=crowd.end())it->second.inspect={};
+            for(auto id:outfitUpdates)if(auto it=crowd.find(id);it!=crowd.end()){
+                smp.queue(id,now);
+                it->second.inspect={};it->second.nextMesh={};
+            }
             changed.clear();switches.clear();meshUpdates.clear();outfitUpdates.clear();
         }
         int range=configs.bounceDistance;
@@ -689,8 +900,27 @@ struct State {
         }
         std::erase_if(crowd,[](auto& item){if(item.second.seen)return false;item.second.clear();return true;});
         if(request)reportAddon(inspected.get());
+        smp.update(now);
+        if(now>=nextTargets){
+            nextTargets=now+std::chrono::seconds(1);
+            std::map<std::string,std::string> targets;
+            for(auto& [id,rig]:crowd){
+                if(rig.info.player||(id>>24)==0xff)continue;
+                auto actor=RE::TESForm::LookupByID<Actor>(id);
+                if(!actor||!eligible(actor))continue;
+                auto file=actor->GetFile(0);
+                if(!file)continue;
+                FormToken token;token.id=id;
+                auto key=std::format("Ref:0x{:X}~{}",token.local(file->IsLight()),file->GetFilename());
+                auto name=actor->GetName();
+                targets.emplace(key,std::format("{} / {:08X} / {}",name?name:"NPC",id,rig.info.body));
+            }
+            std::lock_guard lock(guard);
+            editor.actors=std::move(targets);
+        }
         actors=int(crowd.size());
         delegated=int(std::ranges::count_if(crowd,[](auto& e){return e.second.external;}));
+        smpCount=int(std::ranges::count_if(crowd,[](auto& e){return e.second.smpOwner!=compat::Owner::local;}));
     }
     void validate(const Packet& done){
         auto& batch=*done.data;
@@ -720,10 +950,63 @@ struct State {
         }
         std::string error;
         try{
+            using A=cbpc::Action;
+            auto root=plugins/"KineticRig";
+            if(file.transfer!=Transfer::none){
+                if(file.transfer==Transfer::inspect){
+                    auto plan=std::make_shared<migration::Plan>(migration::scan(root/"Import"/"NBCPP"));
+                    log("Migration: "+plan->summary);
+                    for(auto& note:plan->notes)log("  "+note);
+                    std::lock_guard lock(guard);
+                    browser.plan=std::move(plan);browser.waiting=false;return;
+                }
+                const bool activate=file.transfer==Transfer::activate;
+                if(activate&&!configs.rulesFile.empty())throw std::runtime_error("Select automatic rules first.");
+                std::string result="Imported rules disabled.",selection;
+                if(file.transfer!=Transfer::disable){
+                    if(!file.plan)throw std::runtime_error("Scan the saved data again.");
+                    auto name=migration::publish(root,*file.plan,activate);
+                    result="Saved Presets/Imported/"+name;
+                    if(activate){selection=name+".ini";result+=" and activated regional rules.";}
+                }
+                if(file.transfer!=Transfer::presets){
+                    auto value=std::filesystem::path(selection).wstring();
+                    if(!saveSetting(L"Import",L"RegionalRules",value.c_str()))
+                        throw std::runtime_error("Unable to save imported rule selection. Check User.ini.");
+                }
+                log(result);
+                std::lock_guard lock(guard);
+                browser.waiting=browser.transferring=false;browser.plan.reset();browser.request={};
+                browser.migrationResult=result;reload=true;return;
+            }
+            if(file.action==A::scan||file.action==A::folder){
+                auto result=cbpc::scan(file.action==A::folder?root/"Import":plugins,file.action==A::folder);
+                log("CBPC scan "+result.summary);
+                for(auto& line:result.notes)log("  "+line);
+                std::lock_guard lock(guard);
+                browser.review=std::move(result);browser.waiting=false;return;
+            }
+            if(file.action==A::attachments||file.action==A::disable){
+                cbpc::Attachments next;
+                if(file.action==A::attachments)next.load(root,cbpc::save(root,file.parts,true));
+                auto name=std::filesystem::path(next.file).wstring();
+                if(!saveSetting(L"Import",L"Attachments",name.c_str()))
+                    throw std::runtime_error("Cannot save the attachment selection to KineticRig/User.ini.");
+                attachments=std::move(next);
+                for(auto& [id,rig]:crowd)rig.dirty=true;
+                auto status=attachments.file.empty()?"Imported attachments disabled.":"Enabled Attachments/"+attachments.file;
+                log(status);
+                std::lock_guard lock(guard);
+                browser.activeAttachments=attachments.file;
+                browser.waiting=browser.importing=false;
+                picker.feedback=status;return;
+            }
+            if(file.action==A::body)file.path=cbpc::save(root,file.parts,false);
             if(file.snapshot)error=file.saveNew(plugins/"KineticRig",configs);
-            if(error.empty())error=file.apply(plugins/"KineticRig",configs,assignments,resolveRecord,[](const std::string& path){
+            if(error.empty())error=file.apply(plugins/"KineticRig",configs,assignments,resolveRecord,[this](const std::string& path){
                 auto value=std::filesystem::path(path).wstring();
-                return WritePrivateProfileStringW(L"Rules",L"File",value.empty()?nullptr:value.c_str(),ini().c_str())!=0;
+                // An explicit empty value also clears a legacy selection.
+                return saveSetting(L"Rules",L"File",value.c_str());
             });
         }catch(const std::exception& e){error=e.what();}
         if(error.empty()){
@@ -737,7 +1020,7 @@ struct State {
         if(!error.empty()){
             log(error);browser.error=error;return;
         }
-        browser.browsing=browser.saving=false;
+        browser.browsing=browser.saving=browser.importing=false;
         picker.refresh(configs,false);
         if(file.rules){
             browser.selectedRules=file.path;
@@ -752,28 +1035,88 @@ struct State {
     void tick(){
         if(!active)return;
         if(!enabled){
+            if(gtPreview.actor)gtPreview.restore(true);
+            gtRequest=0;
             if(!crowd.empty()||sampling)clear();
             return;
         }
         if(!reload&&filePending.exchange(false))loadSelected();
+        if(!reload&&editorPending.exchange(false)){
+            std::optional<RegionEdit> request;
+            {std::lock_guard lock(guard);request=editor.pending;}
+            if(request){
+                std::string status;
+                try{status=request->save(plugins/"KineticRig",configs);reload=true;}
+                catch(const std::exception& e){status=e.what();}
+                std::lock_guard lock(guard);
+                editor.message=status;editor.pending.reset();
+            }
+        }
         auto ui=RE::UI::GetSingleton();auto player=RE::PlayerCharacter::GetSingleton();
         if(!ui||ui->GameIsPaused()||!player||!player->Get3D(false)){if(then!=Clock::time_point{})++epoch;then={};return;}
+        if(sceneChanged.exchange(false)){
+            scenes::reset();
+            // OStim sends the thread ID, not a reliable actor list. Discard
+            // old transforms during the short window when meshes are swapped.
+            ++epoch;then=lastAppliedPost={};
+            for(auto& [id,rig]:crowd){
+                auto a=RE::TESForm::LookupByID<Actor>(id);
+                auto root=a?a->Get3D(false):nullptr;
+                if(root&&root==rig.root.get())for(auto& b:rig.bones)
+                    if(b.applied&&root->GetObjectByName(Text(b.rule.name))==b.object.get())b.release();
+                rig.clear(false);
+            }
+            crowd.clear();
+            resumeAfter=Clock::now()+std::chrono::milliseconds(350);
+            log("OStim transition / dropped stale poses, waiting 350 ms for replacement meshes");
+        }
+        if(Clock::now()<resumeAfter)return;
+        if(auto action=gtRequest.exchange(0)){
+            clear();
+            std::string result;
+            if(action==3){
+                gtPreview.restore(true);result="GT preview ended.";
+            }else{
+                RE::NiPointer<Actor> who;
+                if(action==1)who.reset(player);
+                else if(auto pick=RE::CrosshairPickData::GetSingleton()){
+                    auto ref=pick->GetActiveTarget().get();
+                    if(ref&&ref.get()!=player)who.reset(ref->As<Actor>());
+                }
+                result=who&&!eligible(who.get())?"Outside the adult NPC rig filter.":gtPreview.preview(who.get(),gtInstalled,smpLoaded);
+            }
+            log(result);
+            std::lock_guard lock(guard);gtResult=result;
+            resumeAfter=Clock::now()+std::chrono::milliseconds(350);
+            return;
+        }
+        if(resetPlayer.exchange(false)){
+            if(auto it=crowd.find(player->GetFormID());it!=crowd.end())it->second.dirty=true;
+            if(smpLoaded&&scenes::vm&&std::filesystem::exists("Data/Scripts/DynamicHDT.pex")){
+                RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> result;
+                scenes::vm->DispatchStaticCall("DynamicHDT","ResetPhysics",
+                    RE::MakeFunctionArguments(static_cast<Actor*>(player),false),result);
+            }
+            ticks=0;
+        }
         ++ticks;
         if(reload.exchange(false)){
             flushSettings(true);
-            readGrip();
             Library replacement;replacement.load(plugins);
             if(replacement.profiles.empty()&&!configs.profiles.empty()){
                 log("Reload skipped because no valid rig profiles were found.");
                 for(auto& issue:replacement.warnings)log(issue);
             }else{
-                clear();configs=std::move(replacement);settings();labels.clear();resolveForms();readAddon();
+                clear();configs=std::move(replacement);settings();labels.clear();resolveForms();readGrip();readAddon();readAttachments();
                 reportRules(true);
             }
             ticks=0;
             std::lock_guard lock(guard);
             picker.refresh(configs,!picker.paths.empty()&&browser.selectedRules.empty());
             browser.selectedRules=configs.rulesFile;
+            browser.activeAttachments=attachments.file;
+            browser.regionalFile=configs.regionalFile;
+            browser.dynamicHair=dynamicHair;
             browser.fallback=ruleFallback;
             if(!configs.rulesFile.empty()&&ruleFallback.empty())picker.select("");
             profileStatus=std::format("{} loaded profiles, {} available presets, {} actor assignment targets, {} of {} profile factions",configs.profiles.size(),picker.paths.size()-1,assignments.size(),factions.size(),configs.factions.size());
@@ -839,14 +1182,16 @@ struct State {
             if(sampling&&sampleAge>=4){
                 sampling=false;
                 auto result=sample.report();
+                auto travel=sample.travel();
                 auto notice=playerNotice.load();
                 if(*notice)log(std::string("Player motion: ")+notice);
                 log(std::format("{} | actors {} nodes {} SBP handoffs {} | {} | motion {}% damping {}% | dropped {} deferred {}",
                     result,actors.load(),nodes.load(),delegated.load(),asynchronous?"async":"direct",
                     breastScale.load(),dragScale.load(),dropped.load(),pendingFrames.load()));
+                log(travel);
                 std::lock_guard lock(guard);
-                lastSample=std::format("Player chest writes {}/{}   peak {:.3f}   world {:.3f}   changed next capture {}/{}",
-                    sample.writes,sample.candidates,std::sqrt(sample.peak),std::sqrt(sample.worldPeak),sample.replaced,sample.checked);
+                lastSample=std::format("Chest writes {}/{}   peak {:.3f}   world {:.3f}   changed {}/{}\n{}",
+                    sample.writes,sample.candidates,std::sqrt(sample.peak),std::sqrt(sample.worldPeak),sample.replaced,sample.checked,travel);
             }
         };
         bool ready=false,received=false,expiredPacket=false;
@@ -903,7 +1248,7 @@ struct State {
                 if(b.object->local.translate.GetSquaredDistance(b.last.translate)>.000001f)++sample.replaced;
             }
             ++who;rig.capture();++counts[rig.detail];fits+=rig.fitted;
-            if(rig.collisions)for(auto& b:rig.bones)if(b.object->parent&&b.rule.source){
+            if(rig.collisions)for(auto& b:rig.bones)if(b.object->parent==b.boundParent&&b.rule.source&&!(b.breast&&rig.chestPercent==0)){
                 auto source=frame(b.world);
                 if(arms&&b.arm!=grip::Arm::none&&arms!=rig.root.get()){
                     // Resolve on the game thread each frame. First-person arms
@@ -920,6 +1265,7 @@ struct State {
         if(gripPolicy.active)gripSources=redirects;
         full=counts[0];medium=counts[1];low=counts[2];fittedNodes=fits;
         int colliders=m;who=0;bool chainPass=false;
+        int receivers[2]{};
         const float motion=breastScale.load()*.01f,contact=contactScale.load()*.01f,damping=dragScale.load()*.01f;
         batch.beginCapture(motion,contact,damping,liveRegions,livePreview);
         for(auto& [id,rig]:crowd){
@@ -929,18 +1275,21 @@ struct State {
             if(settings&&rig.info.player&&livePreview&&rig.info.preset==playerChoice)settings=&*livePreview;
             bool contactEnabled=settings?settings->contact>0:contact>0;
             int chains[2][3]={{-1,-1,-1},{-1,-1,-1}};
-            for(auto& b:rig.bones)if(b.slot>=0&&b.object->parent){
+            for(auto& b:rig.bones)if(b.slot>=0&&b.object->parent==b.boundParent){
                 if(n>=BONES)throw std::runtime_error("Motion capacity exceeded");
                 bool affected=rig.collisions&&b.rule.affected&&contactEnabled;
                 Q links{float(m),affected?float(b.rule.geometry.size()):0.f,float(b.slot),float(b.token)};
                 Q quality=qualityFor(rig.detail,configs.contacts);
-                if(b.breast)quality.z=1;
+                if(b.breast){
+                    quality.z=1;
+                    if(links.y>0&&b.rule.body.tune.x>0)++receivers[rig.info.player];
+                }
                 auto& j=batch.stage(n,b.rule.body,links,quality,{},b.region,settings);
                 j.basis=frame(b.parentWorld);
                 if(b.key.size()==10&&(b.key.starts_with("l breast0")||b.key.starts_with("r breast0"))&&
                    b.key.back()>='1'&&b.key.back()<='3')chains[b.key[0]=='r'][b.key.back()-'1']=n;
                 j.target=frame(b.world).origin;j.target.w=reset?1.f:0.f;
-                if(rig.info.player&&b.breast)j.target.z+=stimulus;
+                if(rig.info.player&&stimulus!=0)j.target.z+=MotionCheck::drive(b.breast?0:b.region,stimulus);
                 if(affected)write(b,frame(b.world));
                 jobs[n++]=&b;
             }
@@ -955,6 +1304,7 @@ struct State {
                 chainPass=true;
             }
         }
+        playerReceivers=receivers[1];npcReceivers=receivers[0];
         nodes=n;
         if(sampling){++sample.frames;sample.resets+=reset;}
         if(!n){lastAppliedPost={};contacts=poseUs=workerUs=directUs=0;finish();return;}
@@ -963,11 +1313,16 @@ struct State {
         input.epoch=epoch;
         auto publish=[&](bool fresh){
             int applied=0;
+            bool chestHit[2]{};
             for(int i=0;i<n;++i){
                 auto& b=*jobs[i];auto& out=batch.results[i];
                 b.apply(out,batch.jobs[i],fresh);
                 applied+=b.applied;
-                if(sampling&&i>=playerStart&&i<playerEnd&&b.breast){
+                if(fresh&&b.applied&&b.breast&&out.offset.w>0&&batch.jobs[i].links.y>0&&batch.jobs[i].tune.x>0)
+                    chestHit[i>=playerStart&&i<playerEnd]=true;
+                if(sampling&&i>=playerStart&&i<playerEnd){
+                    if(b.applied)sample.measure(b.region,b.token,out.offset);
+                    if(!b.breast)continue;
                     ++sample.candidates;
                     if(b.applied){
                         auto neutral=b.object->parent->world*b.base;
@@ -977,6 +1332,8 @@ struct State {
                     }
                 }
             }
+            if(chestHit[1])++playerHitFrames;
+            if(chestHit[0])++npcHitFrames;
             if(sampling){
                 if(!applied)++sample.missing;
                 else if(fresh)++sample.fresh;
@@ -1115,6 +1472,7 @@ bool natives(VM* vm){
     if(!startupComplete||!vm)return false;
     journal.stage("Papyrus VM ready. Binding native functions.");
     native3::init(vm);
+    scenes::vm=vm;
     vm->RegisterFunction("SetSBPNPCs",script,reportOwners,true);
     vm->RegisterFunction("SetActorPhysics",script,setActor,true);
     vm->RegisterFunction("SetNodePhysics",script,setNodes,true);
@@ -1123,7 +1481,7 @@ bool natives(VM* vm){
     vm->RegisterFunction("SetRigMix",script,mix,true);
     vm->RegisterFunction("PutVolume",script,putVolume,true);
     vm->RegisterFunction("RemoveVolume",script,removeVolume,true);
-    vm->RegisterFunction("ReleaseVersion",script,+[](Static*){return Text("0.9.6");});
+    vm->RegisterFunction("ReleaseVersion",script,+[](Static*){return Text("0.9.9");});
     journal.stage("Registered Kinetic Rig native API");
     return true;
 }
@@ -1132,7 +1490,7 @@ void save(const wchar_t* key,const wchar_t* value,const wchar_t* section=L"Physi
 }
 void saveStatus(MenuPage& page){
     auto& writes=state().writes;
-    if(writes.failed)page.print("Cannot save KineticRig.ini. Retrying automatically.",nullptr);
+    if(writes.failed)page.print("Cannot save KineticRig/User.ini. Retrying automatically.",nullptr);
     else if(writes.busy())page.print("Saving settings...",nullptr);
 }
 // Wall time spent inside our own UI callbacks, including any wait on the
@@ -1179,10 +1537,12 @@ void render(MenuPage& page){
     MenuTiming timing;
     auto& s=state();std::unique_lock lock(s.guard);
     auto line=[&](std::string text){page.print(text.c_str(),nullptr);};
-    line("Kinetic Rig 0.9.6");line(s.status);
+    line("Kinetic Rig 0.9.9");line(s.status);
     page.print("Open Motion sliders for jiggliness and gravity (VR: Motion).",nullptr);
     MenuTiming::show(page);
     line(std::format("{} actors   {} bones   {} contacts",s.actors.load(),s.nodes.load(),s.contacts.load()));
+    line(std::format("Breast receivers   player {}   NPCs {}",s.playerReceivers.load(),s.npcReceivers.load()));
+    line(std::format("Breast contact frames   player {}   NPCs {}",s.playerHitFrames.load(),s.npcHitFrames.load()));
     if(int redirected=s.gripSources.load();redirected>=0)
         line(std::format("GRIP   {} first-person sources   {}",redirected,s.gripActions.load()?"touch/grab":"idle"));
     line(std::format("Since game load: {} cached handoffs, {} full rig bindings",s.handoffUpdates.load(),s.bindings.load()));
@@ -1193,9 +1553,13 @@ void render(MenuPage& page){
                 s.inspectRequest=request;
             }
         };
-        inspect("Inspect SOS/TNG player",1);
+        inspect("Inspect player physics",1);
         if(page.sameLine)page.sameLine(0,-1);
-        inspect("Inspect SOS/TNG target",2);
+        inspect("Inspect target physics",2);
+        if(page.small("Preview GT Ultra on player"))s.gtRequest=1;
+        if(page.small("Preview GT Ultra on target"))s.gtRequest=2;
+        if(page.small("End GT Ultra preview"))s.gtRequest=3;
+        if(!s.gtResult.empty())line(s.gtResult);
         if(!s.addonReport.empty())line(s.addonReport);
     }
     if(page.radio("Paused",!s.enabled)){s.enabled=false;save(L"Enabled",L"0");log("Physics paused in menu.");}
@@ -1226,11 +1590,19 @@ void render(MenuPage& page){
         bool value=flag.load();
         if(page.small(std::format("{} {}##{}",label,value?"ON":"OFF",label).c_str())){
             flag=!value;
+            if(&flag==&s.adaptChest||&flag==&s.autoSmp)s.inspectBodies=true;
             save(key,value?L"0":L"1",L"Population");
         }
     };
     toggle("Dynamic budget",L"DynamicBudget",s.dynamic);
     toggle("SBP detection",L"SBPAuto",s.autoSbp);
+    toggle("Shape Physics / GT SMP detection",L"SMPAuto",s.autoSmp);
+    line(std::format("Shape / GT body handoffs   {}",s.smpCount.load()));
+    toggle("Adapt breast motion to mesh",L"AdaptChest",s.adaptChest);
+    if(s.adaptChest){
+        int percent=s.playerChest.load();
+        line(percent<0?"Chest size unavailable. Using installed response.":std::format("Player chest drive   {}%",percent));
+    }
     line(std::format("SBP {}   {} handed off   NPC selection {}",
         sbpText(s.autoSbp?s.sbp.load():SbpStatus::off),s.delegated.load(),
         s.exactList?"reported IDs":s.npcSlots?"nearest estimate":"player only"));
@@ -1270,6 +1642,7 @@ void render(MenuPage& page){
         slider("Contact strength",L"ContactStrength",s.contactScale,0,150,&SliderSettings::contact);
     }
     if(page.small("Reload presets"))s.reload=true;
+    if(page.small("Reset player physics (includes FSMP)"))s.resetPlayer=true;
     saveStatus(page);
 }
 void renderPresets(MenuPage& page){
@@ -1286,14 +1659,18 @@ void renderPresets(MenuPage& page){
         if(s.picker.paths.empty()){
             page.print("Resume gameplay to finish loading rig files.",nullptr);return;
         }
+        if(s.editor.draw(page,s.picker)){
+            if(s.editor.pending)s.editorPending=true;
+            return;
+        }
         auto values=s.picker.edit.value_or(SliderSettings{s.menuRegions,s.breastScale.load(),s.dragScale.load(),s.contactScale.load()});
         if(s.browser.draw(page,plugins/"KineticRig",values,s.picker.chosen)){
             if(s.browser.waiting)s.filePending=true;
             return;
         }
-        auto action=s.picker.draw(page,[](const std::string& name){
+        auto action=s.picker.draw(page,[&s](const std::string& name){
             auto value=std::filesystem::path(name).wstring();
-            return WritePrivateProfileStringW(L"Bodies",L"PlayerPreset",name.empty()?nullptr:value.c_str(),ini().c_str())!=0;
+            return s.saveSetting(L"Bodies",L"PlayerPreset",value.c_str());
         });
         regionalControls(page,s);
         if(action==PresetPicker::Action::reload)s.reload=true;
@@ -1306,7 +1683,7 @@ void renderSafety(MenuPage& page){
     MenuTiming timing;
     auto& s=state();std::lock_guard lock(s.guard);
     page.print("Zero disables an option. Teleports and invalid poses are always checked.",nullptr);
-    if(!page.slider){page.print("Edit [Safeguards] in KineticRig.ini and reload presets.",nullptr);return;}
+    if(!page.slider){page.print("Edit [Safeguards] in KineticRig/User.ini and reload presets.",nullptr);return;}
     for(auto& item:SafetySettings::entries){
         int v=s.safety.*item.field;
         if(page.slider(item.label,&v,0,item.maximum,"%d",0)){
@@ -1330,7 +1707,7 @@ void menu(bool finalAttempt){
     if(registered&&(!vrRuntime||panel))return;
     auto mod=GetModuleHandleW(L"SKSEMenuFramework.dll");
     if(!mod){
-        if(finalAttempt)log(vrRuntime?"VR menu unavailable. Install SKSE Menu Framework 3 and ImGui VR Helper together.":"SKSE Menu Framework absent. Using KineticRig.ini settings.");
+        if(finalAttempt)log(vrRuntime?"VR menu unavailable. Install SKSE Menu Framework 3 and ImGui VR Helper together.":"SKSE Menu Framework absent. Using INI settings.");
         return;
     }
     auto find=[&](const char* name){return GetProcAddress(mod,name);};
@@ -1359,10 +1736,11 @@ void menu(bool finalAttempt){
             "VR Quick Select requires SKSE Menu Framework 3 with RegisterEvent.");
     }
 }
-struct GripEvents final:RE::BSTEventSink<SKSE::ModCallbackEvent>{
+struct ModEvents final:RE::BSTEventSink<SKSE::ModCallbackEvent>{
     RE::BSEventNotifyControl ProcessEvent(const SKSE::ModCallbackEvent* e,RE::BSTEventSource<SKSE::ModCallbackEvent>*)override{
         if(e&&state().active){
             std::string_view name=e->eventName.c_str();
+            if(compat::sceneTransition(name))state().sceneChanged=true;
             if(name.starts_with("GRIP_")){
                 auto& actions=state().gripActions;
                 unsigned old=actions.load();
@@ -1396,14 +1774,15 @@ struct OutfitUpdates final:RE::BSTEventSink<RE::TESEquipEvent>{
 void event(SKSE::MessagingInterface::Message* msg){
     if(!startupComplete||!msg)return;
     using M=SKSE::MessagingInterface;auto& s=state();
+    if(msg->type==M::kPostLoad){morphs::connect();return;}
     if(msg->type==M::kPostPostLoad||msg->type==M::kInputLoaded){menu(false);return;}
     if(msg->type==M::kDataLoaded){
+        if(auto handler=RE::TESDataHandler::GetSingleton())
+            scenes::available=handler->LookupModByName("OStim.esp")||GetModuleHandleW(L"OStim.dll");
         journal.stage("SKSE DataLoaded. Initializing menu and event sinks.");
         menu(true);
-        if(GetModuleHandleW(L"GRIP.dll")){
-            static auto gripEvents=new GripEvents;
-            if(auto source=SKSE::GetModCallbackEventSource())source->AddEventSink(gripEvents);
-        }
+        static auto modEvents=new ModEvents;
+        if(auto source=SKSE::GetModCallbackEventSource())source->AddEventSink(modEvents);
         if(native3::shared.installed)if(auto input=RE::BSInputDeviceManager::GetSingleton()){
             static auto keys=new native3::Input;
             input->AddEventSink(keys);
@@ -1417,13 +1796,19 @@ void event(SKSE::MessagingInterface::Message* msg){
     }
     if(msg->type==M::kSaveGame||msg->type==M::kPreLoadGame||msg->type==M::kNewGame)s.flushSettings(true);
     if(msg->type==M::kPreLoadGame||msg->type==M::kNewGame){
+        scenes::reset();
+        s.smp.reset();s.resetPlayer=false;
+        s.gtPreview.restore(false);s.gtPreview.cache.clear();s.gtRequest=0;
         s.gripActions=0;s.gripSources=-1;
+        s.sceneChanged=false;s.resumeAfter={};
         native3::begin();
         s.handoffUpdates=0;s.bindings=0;s.pendingFrames=0;s.playerFits=0;
         s.dropped=0;s.missed=0;
         s.active=false;s.scheduled.reset();s.testRequested=false;s.clear();std::lock_guard lock(s.guard);
         s.inspectRequest=0;s.addonReport.clear();
+        s.gtResult.clear();
         s.lastSample.clear();s.picker={};s.browser={};s.filePending=false;s.playerChoice.clear();
+        s.editor={};s.editorPending=false;s.nextTargets={};
         s.reported=false;s.sbpIds.clear();s.activeIds.clear();s.controls.clear();s.changed.clear();s.switches.clear();s.meshUpdates.clear();s.outfitUpdates.clear();
     }
     if(msg->type==M::kNewGame||(msg->type==M::kPostLoadGame&&msg->data)){
@@ -1436,13 +1821,13 @@ void event(SKSE::MessagingInterface::Message* msg){
 }
 SKSE_PLUGIN_VERSION=[]{
     SKSE::PluginVersionData data;
-    data.PluginName("KineticRig");data.AuthorName("Kinetic Rig contributors");data.PluginVersion({0,9,6,0});
+    data.PluginName("KineticRig");data.AuthorName("Kinetic Rig contributors");data.PluginVersion({0,9,9,0});
     data.UsesAddressLibrary();data.UsesUpdatedStructs();data.CompatibleVersions({{1,7,104,0},{1,6,1170,0},{1,4,15,0},{1,4,15,1}});
     return data;
 }();
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* q,SKSE::PluginInfo* info){
     if(!q||q->IsEditor()||!info)return false;
-    *info={SKSE::PluginInfo::kVersion,"KineticRig",0x906};
+    *info={SKSE::PluginInfo::kVersion,"KineticRig",0x909};
     const auto v=q->RuntimeVersion();
     return v==REL::Version{1,7,104,0}||v==REL::Version{1,6,1170,0}||
            v==REL::Version{1,5,97,0}||v==REL::Version{1,4,15,0}||v==REL::Version{1,4,15,1};
@@ -1490,18 +1875,13 @@ bool loadPlugin(const SKSE::LoadInterface* skse,bool& retained){
     if(!papyrus||!papyrus->Register)return disabled("Disabled. SKSE Papyrus interface unavailable.");
     if(!messages)return disabled("Disabled. SKSE messaging interface unavailable.");
     if(!SKSE::GetTaskInterface())return disabled("Disabled. SKSE task interface unavailable.");
-    journal.stage("Reading KineticRig.ini");
-    auto& s=state();auto file=ini();s.settingsFile=file;
-    auto read=[&](const wchar_t* section,const wchar_t* key,int d){return int(GetPrivateProfileIntW(section,key,d,file.c_str()));};
-    s.enabled=read(L"Physics",L"Enabled",1)!=0;
-    s.breastScale=std::clamp(read(L"Tuning",L"BreastMotion",100),0,150);
-    s.dragScale=std::clamp(read(L"Tuning",L"BreastDamping",100),50,250);
-    s.contactScale=std::clamp(read(L"Tuning",L"ContactStrength",100),0,150);
+    journal.stage("Reading Kinetic Rig defaults and user settings");
+    auto& s=state();
     // Initialize the menu even before a save loads or while physics is paused.
-    s.configs.loadSettings(plugins);s.settings();
+    s.configs.loadSettings(plugins);s.enabled=s.configs.physicsEnabled;s.settings();
     if(dir)
         s.monitor=std::make_unique<SbpMonitor>(*dir/"softbody.log",plugins/"skyrim-runtime-extender"/"softbody.dll");
-    auto loaded="Loaded Kinetic Rig 0.9.6 on "+runtime.string(".");
+    auto loaded="Loaded Kinetic Rig 0.9.9 on "+runtime.string(".")+" / CBPC import + standalone regional preset migration";
     journal.stage("Registering SKSE callbacks");
     // At plugin load, use SKSE's deferred callback directly. CommonLib's
     // Register wrapper first resolves the game's VM singleton through REL.
@@ -1521,6 +1901,13 @@ bool loadPlugin(const SKSE::LoadInterface* skse,bool& retained){
     if(!s.monitor||!CreateTimerQueueTimer(&s.probeTimer,nullptr,probe,nullptr,500,1500,WT_EXECUTEDEFAULT))
         s.sbp=SbpStatus::unreadable;
     startupComplete=true;
+    try{
+        if(migrateSettings(plugins))log("Saved 0.9.7 tuning to KineticRig/User.ini. Converted any 0.9.5 or 0.9.6 sliders.");
+        s.settingsFile=std::filesystem::absolute(userIni(plugins)).wstring();
+        log("Menu settings: Data/SKSE/Plugins/KineticRig/User.ini");
+    }catch(const std::exception& e){
+        log(std::string("[WARN] Could not persist tuning migration. Using settings in memory. ")+e.what());
+    }
     journal.stage(loaded);
     journal.record("Preset INIs: Data/SKSE/Plugins/KineticRig/Presets/ (including subfolders). Automatic rules: Data/SKSE/Plugins/KineticRig/Assignments/ (top level).");
     return true;

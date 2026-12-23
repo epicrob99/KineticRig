@@ -20,6 +20,7 @@ inline std::string applyPlayerPreset(const Library& lib,const ArmorRules& rules,
     if(candidate.motionOff)return "Armor disables motion. Try an outfit that permits physics.";
     if(candidate.preset!=choice)return "Armor overrides this file. Try clothes or no armor.";
     if(!file->matches(candidate))return "File selectors do not match this player. Using assignments.";
+    candidate.allowRegions=false;
     info=std::move(candidate);
     return "Using "+file->name;
 }
@@ -99,7 +100,7 @@ struct PresetPicker {
             }else if(persist(chosen)){
                 saved=chosen;
                 feedback="Player default saved. Armor rules still apply.";
-            }else feedback="Could not write KineticRig.ini. Preview remains temporary.";
+            }else feedback="Could not write KineticRig/User.ini. Preview remains temporary.";
         }
         page.sameLine(0,-1);
         if(page.small("Clear player default")){

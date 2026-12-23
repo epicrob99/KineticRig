@@ -12,7 +12,7 @@ def check(path):
     query.argtypes = [c.c_void_p, c.POINTER(Info)]
     query.restype = c.c_bool
     metadata = (c.c_uint32 * (0x350 // 4)).in_dll(dll, 'SKSEPlugin_Version')
-    if metadata[:2] != [1, 0x00090060]:
+    if metadata[:2] != [1, 0x00090090]:
         raise ValueError('Wrong plugin version')
     versions = metadata[0x30c // 4:0x34c // 4]
     if not {0x01064920, 0x01070680}.issubset(versions[:versions.index(0)]) or metadata[0x308 // 4] & 5 != 5:
@@ -30,7 +30,7 @@ def check(path):
         skse = (c.c_uint32 * 16)(0x020000C0, runtime, 0, editor)
         if query(skse, c.byref(info)) != expected:
             raise ValueError(f'Wrong query result for {runtime:#x}, editor={editor}')
-        if expected and (info.name != b'KineticRig' or info.version != 0x906):
+        if expected and (info.name != b'KineticRig' or info.version != 0x909):
             raise ValueError('Wrong legacy plugin identity')
     print('PASS AE 1.6.1170 / 1.7.104, VR 1.4.15.0/.1 and SE 1.5.97 queries, metadata and guards')
 

@@ -54,6 +54,11 @@ void uiTests(){
 }
 int main(int argc,char** argv)try{
     uiTests();
+    std::array<unsigned,2> owned{12,14};
+    auto equipped=[](unsigned bit){return bit==1?12u:bit==(1u<<31)?71u:0u;};
+    check(blockedSlot(1|2,owned,equipped)==0);
+    check(blockedSlot(1|(1u<<31),owned,equipped)==61);
+    check(blockedSlot(1,owned,[](unsigned){return 19u;})==30);
     if(argc==2){
         std::ifstream file(argv[1]);std::ostringstream text;text<<file.rdbuf();
         auto mask=readGroups(text.str());check(mask.has_value());printf("Imported mask = %d\n",*mask);

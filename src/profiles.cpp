@@ -1,4 +1,6 @@
 #include "addon.hpp"
+#include "regional.hpp"
+#include "ini_writes.hpp"
 #include <fstream>
 #include <charconv>
 #include <sstream>
@@ -42,27 +44,152 @@ static std::vector<std::string> list(std::string text){
     }
     return result;
 }
+namespace {
+bool oldTuning(std::string_view version){
+    return version.empty()||version=="0.9.5"||version=="0.9.6";
+}
+// Level 1-3 hip profiles increased inertia by 10%, the others by 35%.
+bool softHips(const fs::path& root){
+    std::ifstream rig(root/"Rigs"/"18-Motion-Butt-Jiggle.ini");
+    for(std::string line;std::getline(rig,line);){
+        auto [key,value]=split(line,'=');
+        if(lower(key)=="inertia")return number(value)==1.1f;
+    }
+    return false;
+}
+int translated(size_t region,int value,bool soft){
+    // Leg and combined helper RMS at 2 Hz. Keep a nonzero input enabled
+    // even when it rounds below one step of the integer slider.
+    constexpr float ratios[]{1.f,1.f/1.35f,1.f,.0906f,.0878f,.58f};
+    float ratio=region==1&&soft?1.f/1.1f:ratios[region];
+    return value==0?0:std::max(1,int(std::lround(value*ratio)));
+}
+
+// Keep the effective key from each source, including non-slider settings.
+// Version is local to that source. Defaults must never date personal values.
+struct PersonalSettings {
+    struct Field {std::string section,key,value;};
+    std::map<std::pair<std::string,std::string>,Field> fields;
+    bool writable=true,current=false;
+    void overlay(const fs::path& path,bool soft,bool personal){
+        std::error_code ec;
+        if(!fs::exists(path,ec)){if(ec)writable=false;return;}
+        if(!fs::is_regular_file(path,ec)||fs::file_size(path,ec)>1024*1024||ec){
+            writable=false;return;
+        }
+        std::ifstream ini(path);
+        if(!ini){writable=false;return;}
+        std::string section,version;
+        std::vector<Field> entries;
+        for(std::string line;std::getline(ini,line);){
+            if(line.starts_with("\xef\xbb\xbf"))line.erase(0,3);
+            line=trim(line.substr(0,line.find_first_of(";#")));
+            if(line.empty())continue;
+            if(line.front()=='['&&line.back()==']'){section=line;continue;}
+            if(section.empty()||!line.contains('=')||line.contains('\0')){writable=false;continue;}
+            auto [key,value]=split(line,'=');
+            if(lower(section)=="[tuning]"&&lower(key)=="tuningversion"){
+                if(!version.empty()&&version!=value)writable=false;
+                version=value;
+            }
+            else entries.push_back({section,key,value});
+        }
+        if(ini.bad())writable=false;
+        if(personal)current=version==tuningVersion;
+        if(!oldTuning(version)&&version!=tuningVersion)writable=false;
+        for(auto& field:entries){
+            auto id=std::pair(lower(field.section),lower(field.key));
+            if(oldTuning(version)&&id.first=="[regions]"){
+                for(size_t i:{1,3,4,5}){
+                    if(id.second!=lower(RegionalDefaults::names[i])+"jiggle")continue;
+                    int n=std::clamp(int(number(field.value,100)),0,200);
+                    field.value=std::to_string(translated(i,n,soft));
+                }
+            }
+            fields[id]=std::move(field);
+        }
+    }
+    explicit PersonalSettings(const fs::path& plugins){
+        bool soft=softHips(plugins/"KineticRig");
+        overlay(plugins/"KineticRig.ini",soft,false);
+        overlay(userIni(plugins),soft,true);
+        fields[{"[tuning]","tuningversion"}]={"[Tuning]","TuningVersion",std::string(tuningVersion)};
+    }
+    std::string text()const{
+        std::ostringstream out;
+        std::string section;
+        for(auto& [id,field]:fields){
+            if(section!=id.first){section=id.first;out<<field.section<<"\r\n";}
+            out<<field.key<<"="<<field.value<<"\r\n";
+        }
+        return out.str();
+    }
+};
+}
+bool migrateSettings(const fs::path& plugins){
+    PersonalSettings data(plugins);
+    if(!data.writable)throw std::runtime_error("Unreadable settings or unsupported TuningVersion. Original retained.");
+    if(data.current)return false;
+    auto target=userIni(plugins),temp=target;
+    fs::create_directories(target.parent_path());
+    temp+=".migrating-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    std::ofstream out(temp,std::ios::binary|std::ios::noreplace);
+    if(!out)throw std::runtime_error("Cannot create temporary settings file");
+    try{
+        out<<data.text();out.close();
+        if(!out)throw std::runtime_error("Incomplete settings write");
+        if(fs::exists(target)){
+            auto backup=target;backup+=".pre-0.9.7";
+            if(fs::exists(backup))backup+="."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+            fs::copy_file(target,backup);
+        }
+        fs::rename(temp,target);
+    }catch(...){
+        std::error_code ec;fs::remove(temp,ec);throw;
+    }
+    return true;
+}
 void Library::loadSettings(const fs::path& plugins){
-    std::ifstream ini(plugins/"KineticRig.ini");
+    std::ifstream defaults(plugins/"KineticRig"/"Defaults.ini");
+    readSettings(defaults);
+    std::istringstream personal(PersonalSettings(plugins).text());
+    readSettings(personal);
+    farRange=std::max(nearRange,farRange);
+}
+void Library::readSettings(std::istream& ini){
     std::string section;
     for(std::string raw;std::getline(ini,raw);){
         if(raw.starts_with("\xef\xbb\xbf"))raw.erase(0,3);
         auto line=lower(trim(raw.substr(0,raw.find_first_of(";#"))));
         if(line.empty())continue;
         if(line[0]=='['){section=line;continue;}
+        if(!line.contains('='))continue;
         auto [key,value]=split(line,'=');
+        auto original=[&]{return trim(split(raw.substr(0,raw.find_first_of(";#")),'=').second);};
+        if(section=="[physics]"&&key=="enabled")physicsEnabled=number(value,physicsEnabled)!=0;
+        if(section=="[tuning]"){
+            if(key=="breastmotion")breastMotion=std::clamp(int(number(value,breastMotion)),0,150);
+            if(key=="breastdamping")breastDamping=std::clamp(int(number(value,breastDamping)),50,250);
+            if(key=="contactstrength")contactStrength=std::clamp(int(number(value,contactStrength)),0,150);
+        }
+        if(section=="[grip]"){
+            if(key=="enabled")gripEnabled=number(value,gripEnabled)!=0;
+            if(key=="matchpalm")matchPalm=number(value,matchPalm)!=0;
+        }
+        if(section=="[import]"&&key=="regionalrules")regionalFile=original();
+        if(section=="[import]"&&key=="attachments")attachmentFile=original();
         if(section=="[rules]"&&key=="file"){
-            rulesFile=trim(split(raw.substr(0,raw.find_first_of(";#")),'=').second);
+            rulesFile=original();
             std::replace(rulesFile.begin(),rulesFile.end(),'\\','/');
         }
         if(section=="[regions]"){
             for(size_t i=0;i<RegionalDefaults::names.size();++i){
                 auto stem=lower(RegionalDefaults::names[i]);
-                if(key==stem+"jiggle")regions.jiggle[i]=std::clamp(int(number(value,100)),0,200);
-                if(key==stem+"gravity")regions.gravity[i]=std::clamp(int(number(value,-1)),-1,200);
+                if(key==stem+"jiggle")regions.jiggle[i]=std::clamp(int(number(value,regions.jiggle[i])),0,200);
+                if(key==stem+"gravity")regions.gravity[i]=std::clamp(int(number(value,regions.gravity[i])),-1,200);
             }
         }
-        if(section=="[bodies]"&&!value.empty()){
+        if(section=="[bodies]"&&(!value.empty()||key=="playerpreset")){
             if(key=="playerpreset"){
                 std::replace(value.begin(),value.end(),'\\','/');
                 playerPreset=value;
@@ -93,6 +220,8 @@ void Library::loadSettings(const fs::path& plugins){
         else if(key=="targetfps")targetFPS=std::clamp(v,30,240);
         else if(key=="mainbudgetus")mainBudgetUs=std::clamp(v,100,10000);
         else if(key=="sbpauto")sbpAuto=v!=0;
+        else if(key=="adaptchest")adaptChest=v!=0;
+        else if(key=="smpauto")smpAuto=v!=0;
         else if(key=="sbpnpcs")sbpNPCs=std::clamp(v,0,5);
         else if(key=="sbprange")sbpRange=std::min(v,8192);
         else if(key=="contactsperbone")contacts=std::clamp(v,1,4);
@@ -112,7 +241,6 @@ void Library::loadSettings(const fs::path& plugins){
         else if(key=="requirevisibility")lineOfSight=v!=0;
         else if(key=="skipupdates")skip=std::min(v,8);
     }
-    farRange=std::max(nearRange,farRange);
 }
 void Library::load(const fs::path& plugins){
     *this=Library{};
@@ -147,7 +275,7 @@ static bool shape(std::string text,SpherePair& p){
 }
 
 // Glob matching is limited to selectors and existing group names.
-static bool glob(std::string_view pattern,std::string_view name){
+bool glob(std::string_view pattern,std::string_view name){
     size_t p=0,n=0,star=pattern.npos,start=0;
     while(n<name.size()){
         if(p<pattern.size()&&(pattern[p]=='?'||pattern[p]==name[n])){++p;++n;}
@@ -160,9 +288,23 @@ static bool glob(std::string_view pattern,std::string_view name){
 }
 bool Library::Native::matches(const ActorInfo& a) const {
     for(auto& [key,value]:when){
+        if(key=="scene"){
+            if(value=="none"?a.inScene:(!a.inScene||(value=="player"&&!a.playerScene)))return false;
+            continue;
+        }
+        if(key=="morph"||key=="morphmin"||key=="morphmax"){
+            auto it=a.morphs.find(when.at("morph"));
+            if(it==a.morphs.end()||!std::isfinite(it->second)||
+                (key=="morphmin"&&it->second<number(value,10001))||
+                (key=="morphmax"&&it->second>number(value,-10001)))return false;
+            continue;
+        }
         if(key=="addon"){if(value!="sos"||!a.addonMask)return false;continue;}
         if(key=="preset"){if((a.motionOff?"off":a.preset)!=value)return false;continue;}
         if(key=="faction"){if(!a.factions.contains(value))return false;continue;}
+        if(key=="follower"){if(a.teammate!=(value=="true"))return false;continue;}
+        if(key=="unique"){if(a.unique!=(value=="true"))return false;continue;}
+        if(key=="racename"){if(lower(a.raceName)!=value&&lower(a.race)!=value)return false;continue;}
         if(key=="minweight"){if(a.weight*100<number(value,101))return false;continue;}
         if(key=="maxweight"){if(a.weight*100>number(value,-1))return false;continue;}
         std::string field;
@@ -190,10 +332,11 @@ void Library::loadRigs(const fs::path& folder,bool selectable,const std::string&
             f.name=entry.path().lexically_relative(folder).generic_string();
             if(!only.empty()&&f.name!=only)continue;
             f.priority=30;
-        }else if(f.name.size()<8||f.name[2]!='-'||f.name.find_first_not_of("0123456789")!=2)continue;
+        }else if((!only.empty()&&f.name!=only)||f.name.size()<8||f.name[2]!='-'||f.name.find_first_not_of("0123456789")!=2)continue;
         std::ifstream input(entry.path());std::string raw,section;int line=0;
         bool valid=true,enabled=true,version=false;
         std::set<std::string> sliderKeys;
+        std::string sliderVersion;
         auto warn=[&](std::string what){valid=false;warnings.push_back(f.name+" line "+std::to_string(line)+" "+what);};
         if(!input){warn("cannot open profile");continue;}
         while(std::getline(input,raw)){
@@ -217,6 +360,11 @@ void Library::loadRigs(const fs::path& folder,bool selectable,const std::string&
             auto [key,value]=split(raw,'=');key=lower(key);
             if(value.empty()||section.empty()){valid=false;warn("expected section and key=value");continue;}
             if(section=="sliders"&&f.sliders){
+                if(key=="tuningversion"){
+                    if(!sliderVersion.empty()||(!oldTuning(value)&&value!=tuningVersion))warn("unsupported or duplicate TuningVersion");
+                    sliderVersion=value;
+                    continue;
+                }
                 bool found=false;
                 f.sliders->fields([&](const std::string& name,int& setting,int lo,int hi){
                     if(lower(name)!=key)return;
@@ -232,6 +380,11 @@ void Library::loadRigs(const fs::path& folder,bool selectable,const std::string&
             }else if(section=="profile"){
                 if(key=="format"){version=value=="1";if(!version)warn("requires [Profile] Format=1");}
                 else if(selectable&&key=="preset")continue; // The file path is authoritative.
+                else if(selectable&&key=="shapesteps"){
+                    float v=number(value,0);
+                    if(v<1||v>50||std::trunc(v)!=v)warn("ShapeSteps must be 1 to 50");
+                    else f.shapeSteps=int(v);
+                }
                 else if(key=="priority"||key=="enabled"||key=="minweight"||key=="maxweight"){
                     char* end{};float n=std::strtof(value.c_str(),&end);
                     if(*end||!std::isfinite(n)||std::abs(n)>10000||
@@ -276,7 +429,7 @@ void Library::loadRigs(const fs::path& folder,bool selectable,const std::string&
                     "angularvelocitydrag","angularquadratic","angularsagscale","angulartrimrange","mirroryaw",
                     "lineargain","rotationgain","minoffset","maxoffset","minrotation","maxrotation","contactgain",
                     "contactmin","contactmax","penetration","friction","contactspeed","angularcontact","quadratic","invertedbias","contactlimit","spreadx","spready","spreadz","rotatex","rotatey","rotatez","motionchannel","contactchannel","motionatfull","radiusatfull"};
-                if(!accepted.contains(key)){warn("unknown bone setting "+key);continue;}
+                if(!accepted.contains(key)&&!regional::valid(key)){warn("unknown bone setting "+key);continue;}
                 if(key!="ignore"&&key!="ignoreself"&&key!="motionchannel"&&key!="contactchannel"){
                     auto [left,right]=split(value,'|');
                     auto validate=[&](std::string v){
@@ -308,6 +461,12 @@ void Library::loadRigs(const fs::path& folder,bool selectable,const std::string&
             // Legacy 0.9.4 snapshots omitted the complete SOS/TNG pair.
             bool legacy=sliderKeys.size()==13&&!sliderKeys.contains("sostngjiggle")&&!sliderKeys.contains("sostnggravity");
             if(!legacy&&sliderKeys.size()!=15)warn("expected all 15 motion sliders or the original 13");
+            if(valid&&oldTuning(sliderVersion)){
+                bool soft=softHips(folder.parent_path());
+                auto& values=f.sliders->regions.jiggle;
+                for(size_t i=0;i<values.size();++i)
+                    if(!legacy||i!=5)values[i]=translated(i,values[i],soft);
+            }
         }
         if(valid&&f.sections.empty()&&!f.sliders)warn("missing Group or Tune section");
         for(auto& group:f.sections)if(group.tune&&group.values.empty())warn("empty Tune section "+group.pattern);
@@ -346,7 +505,7 @@ struct Channel {
     float angularSag=0,angularTrim=0;
     bool mirrorYaw=false;
 };
-static void applySection(Rule& r,Channel& channels,const Library::Native::Section& section,float weight){
+static void applySection(Rule& r,Channel& channels,const Library::Native::Section& section,float weight,int armor){
     auto& b=r.body;
     auto vector=[](std::string v){
         std::replace(v.begin(),v.end(),',',' ');std::istringstream stream(v);
@@ -371,6 +530,7 @@ static void applySection(Rule& r,Channel& channels,const Library::Native::Sectio
         }
         Q v=h.empty()?vector(l):mix(vector(l),vector(h),weight);
         auto val=[&](float lo,float hi){return std::clamp(v.x,lo,hi);};
+        if(k.starts_with("mul.")||k.starts_with("add."))regional::adjust(r,k,v.x,armor);
         if(k=="motionatfull")channels.motionAtFull=val(0,2);
         if(k=="radiusatfull")channels.radiusAtFull=val(.1f,3);
         if(k=="invertedbias")b.gravity.x=val(-8,8);
@@ -454,23 +614,42 @@ std::vector<Rule> Library::bind(const ActorInfo& a,const Options& opt) const {
         if(added){at->second.rule.name=name;at->second.rule.body=neutral();}
         return at->second;
     };
-    for(auto& file:profiles)if(file.matches(a)){
+    std::array<const Native*,regionNames.size()> layers{};
+    bool regions=!a.motionOff&&std::ranges::any_of(a.regional,[](auto& s){return !s.empty();});
+    for(auto& file:profiles){
+        if(file.selectable){
+            auto& name=file.when.at("preset");
+            if(name!=a.preset){
+                if(regions)for(size_t i=0;i<layers.size();++i)if(name==a.regional[i])layers[i]=&file;
+                continue;
+            }
+        }
+        if(!file.matches(a))continue;
         for(auto& section:file.sections){
             if(section.tune){
                 for(auto& [_,n]:nodes)if(glob(section.pattern,n.rule.profile))
-                    applySection(n.rule,n.channels,section,a.weight);
+                    applySection(n.rule,n.channels,section,a.weight,a.armor);
             }else for(auto& name:section.nodes){
                 if(file.when.contains("addon")&&!(a.addonMask&addon::bit(name)))continue;
+                if(a.body=="himbo"&&!a.female&&himboBit(name)&&!(a.himboMask&himboBit(name)))continue;
                 auto& n=create(name);
                 n.rule.profile=section.pattern;
-                applySection(n.rule,n.channels,section,a.weight);
+                applySection(n.rule,n.channels,section,a.weight,a.armor);
             }
         }
+    }
+    // A regional assignment can only tune nodes the installed rig already owns.
+    if(regions)for(size_t slot=0;slot<layers.size();++slot)if(auto* file=layers[slot]){
+        auto selected=a;selected.preset=a.regional[slot];
+        if(!file->matches(selected))continue;
+        for(auto& s:file->sections)if(s.tune)for(auto& [_,n]:nodes)
+            if(regional::region(n.rule.profile)==int(slot)&&glob(s.pattern,n.rule.profile))
+                applySection(n.rule,n.channels,s,file->blend(a.weight,a.sizes[slot]),a.armor);
     }
     for(auto& [_,n]:nodes){
         auto& c=n.channels;auto& r=n.rule;
         // Convert unloaded sag to acceleration once, after applying all presets.
-        r.body.gravity.w=c.trim*c.trimRange;
+        r.body.gravity.w+=c.trim*c.trimRange;
         r.body.angularDrag.w=c.trim*c.angularTrim;
         if(c.mirrorYaw&&(r.name.starts_with("R ")||r.name.starts_with("NPC R ")))
             r.body.twist.z=-r.body.twist.z;

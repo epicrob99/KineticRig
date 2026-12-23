@@ -7,7 +7,7 @@ try {
     $vs=& 'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe' -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
     $cmake=Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
     # Isolate native objects from previous project locations and Papyrus staging.
-    $native='build/native096'
+    $native='build/native099'
     & $cmake -S . -B $native -G 'Visual Studio 18 2026' '-DCMAKE_SUPPRESS_REGENERATION=ON' '-DCMAKE_HAVE_LIBC_PTHREAD=0' '-DCMAKE_HAVE_PTHREADS_CREATE=0' '-DCMAKE_HAVE_PTHREAD_CREATE=0'
     if($LASTEXITCODE){throw 'Configuration failed'}
     & $cmake --build $native --config Release -- /m:1 /nr:false

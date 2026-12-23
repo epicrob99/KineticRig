@@ -1,12 +1,12 @@
-# Native 3BA Integration · 0.9.6
+# Native 3BA Integration · 0.9.9
 
 This optional integration is for CBBE 3BA 2.48 with its original 3BBB.esp. It uses SKSE Menu Framework 3 for controls. The OBody option targets **3BA With Obody Collision Physics Fix 0.0.2**. Other versions and custom scripts are unverified. The ordinary physics installation remains available for other setups.
 
 ## Install and upgrade
 
-1. Make a separate MO2 test profile and a manual save. Keep a copy of that save and its SKSE co-save. Finish any active SMP switch and close the old MCM before saving. Preserve your personal Kinetic Rig INIs in a separate mod.
+1. Make a separate MO2 test profile and a manual save. Keep a copy of that save and its SKSE co-save. Finish any active SMP switch and close the old MCM before saving. Back up your personal Kinetic Rig INIs.
 2. Keep CBBE 3BA, 3BBB.esp, the skeleton, meshes, SMP items, spell scripts and any other dependencies of your setup. Keep your working Faster HDT-SMP installation for SMP switching. Disable cbp.dll. Install SKSE Menu Framework 3.
-3. Install **KineticRig-0.9.6-FOMOD.zip** with **Replace** in MO2. Choose **Accept defaults** or **Custom**. Both routes offer the same choices on the last screen.
+3. Open **KineticRig-0.9.9-FOMOD.zip**. All installation modes offer the same integration choices on the last screen. Reselect your previous integration when [upgrading](README.md#upgrade-from-095-or-096).
    
    | Option | Behavior |
    | --- | --- |
@@ -26,7 +26,8 @@ Do not uninstall SkyUI from a working mod list as part of this upgrade. The new 
 - The DLL reads six group flags from SKSE/Plugins/StorageUtilData/CBBE 3BA/PhysicsManager.json. If the file is incomplete or unreadable it keeps the saved flags. The first manual group change creates a per-save override. **Restore groups from PhysicsManager.json** returns to the file defaults. The DLL never rewrites that shared file.
 - Key, slot, spell, logging, reset and group settings use the original quest properties plus two new override fields. Actor membership uses the original ActorPhysicsList FormList. Changes persist in the next game save. Reloading another save imports that save's values. The native code checks the controller, list and equipment links before allowing changes.
 - Enabling a group releases the corresponding Kinetic Rig motion while that actor uses SMP. Disabling it permits Kinetic Rig motion subject to the actor's other rules. Match the six groups to your SMP XML configuration. A loaded SMP DLL does not prove that an XML file controls a particular bone.
-- Reset pose releases Kinetic Rig's own applied transforms and renews cached motion state. It avoids writing fixed coordinates over OBody morphs or other mods' transforms. The separate collision fix issues one **smp reset** after 250 ms of quiet following switches or list restoration. This is a global SMP operation and may hitch. Use the OBody collision reset control to disable or force it.
+- Before equipping collision armor, Kinetic Rig checks its slots for an unrelated worn item. A conflict cancels the switch and reports the occupied slot. Choose another collision slot to keep a wig, cape or accessory equipped.
+- Reset pose releases Kinetic Rig's own applied transforms and renews cached motion state. The separate collision fix issues one **smp reset** after 250 ms of quiet following a successful collision armor change. Restoring the actor list or changing the group selection alone leaves SMP running. A global reset can interrupt hair and cloth briefly. Use the OBody collision reset control to disable or force the fix.
 - The integration preserves the original spell entry points and hands off the six optional chain helpers plus their secondary helper. RaceMenu, OBody morph assignment, unrelated quest behavior, and the original scene event handlers stay with their mods. The native ownership model is separate from CBPC. BHUNP and UBE use their usual rigs and have no new menu adapters in this release.
 
 ## Test before continuing a playthrough
