@@ -1,0 +1,8 @@
+Kinetic Rig 0.9.4 alpha uses the ImGuiVRHelper client API.
+Copyright (c) 2025 ImGuiVRHelper contributors. LGPL-3.0-or-later.
+The runtime helper is installed separately.
+Client source and version:
+https://github.com/alandtse/imgui-vr-helper/tree/4792f67cb2290baa507a278c99cdb0e42496ced6/api
+See ImGuiVRHelper-LGPL.txt and ImGuiVRHelper-GPL.txt for license terms.
+KineticRig-0.9.4-alpha-Source.zip includes build instructions and dependency
+retrieval scripts to rebuild the DLL and relink with a modified client API.
