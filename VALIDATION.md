@@ -181,7 +181,7 @@ The host tests do not render the actual menu. In a test profile, verify that Kin
 
 ## Asynchronous delivery
 
-The new delivery test reorders 513 jobs, drops slots, changes generation tokens and injects invalid transforms and jumps across block boundaries. It checks delivered poses against linear lookup, including release of all three chain members if one is stale. Capture tests cover live tuning, changing bindings, clearing old chain membership and avoiding compounded scaling. Game objects remain on the game thread. The separate BENCHMARK-0.9.1 report compares original CBPC, 0.8.0 alpha 3 and 0.9.0 on the same host.
+The new delivery test reorders 513 jobs, drops slots, changes generation tokens and injects invalid transforms and jumps across block boundaries. It checks delivered poses against linear lookup, including release of all three chain members if one is stale. Capture tests cover live tuning, changing bindings, clearing old chain membership and avoiding compounded scaling. Game objects remain on the game thread. The [0.9.1 benchmark report](https://github.com/epicrob99/KineticRig/blob/main/benchmarks/BENCHMARK-0.9.1.md) compares original CBPC, 0.8.0 alpha 3 and 0.9.0 on the same host.
 
 The previous 0.9.1 release’s 77,400-update replay used the same six safeguards as 0.9.0. Asynchronous median completion time for 100 moving actors was 0.326 ms, compared with 0.403 ms in 0.8.0 alpha 3. At 256 it was 0.643 ms, down from 0.836 ms. During continuous turns the corresponding results were 0.344 and 0.657 ms. Those pooled tests include BHUNP and use a different workload from the 40-case crowd replay below. The 100-actor 16-bone comparison had a slightly higher asynchronous p95 and caller median than alpha 3.
 

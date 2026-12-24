@@ -1,4 +1,4 @@
-# Native 3BA Integration · 0.9.9
+# Native 3BA Integration · 0.9.13
 
 This optional integration is for CBBE 3BA 2.48 with its original 3BBB.esp. It uses SKSE Menu Framework 3 for controls. The OBody option targets **3BA With Obody Collision Physics Fix 0.0.2**. Other versions and custom scripts are unverified. The ordinary physics installation remains available for other setups.
 
@@ -6,7 +6,7 @@ This optional integration is for CBBE 3BA 2.48 with its original 3BBB.esp. It us
 
 1. Make a separate MO2 test profile and a manual save. Keep a copy of that save and its SKSE co-save. Finish any active SMP switch and close the old MCM before saving. Back up your personal Kinetic Rig INIs.
 2. Keep CBBE 3BA, 3BBB.esp, the skeleton, meshes, SMP items, spell scripts and any other dependencies of your setup. Keep your working Faster HDT-SMP installation for SMP switching. Disable cbp.dll. Install SKSE Menu Framework 3.
-3. Open **KineticRig-0.9.9-FOMOD.zip**. All installation modes offer the same integration choices on the last screen. Reselect your previous integration when [upgrading](README.md#upgrade-from-095-or-096).
+3. Open **KineticRig-0.9.13-FOMOD.zip**. All installation modes offer the same integration choices on the last screen. Reselect your previous integration when [upgrading](REFERENCE.md#upgrade-from-095-or-096).
    
    | Option | Behavior |
    | --- | --- |

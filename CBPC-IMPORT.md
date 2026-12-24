@@ -1,6 +1,6 @@
-# Import CBPC motion in Kinetic Rig 0.9.9
+# Import CBPC motion in Kinetic Rig 0.9.13
 
-Open **SKSE Menu Framework → Kinetic Rig → Preset preview → Import CBPC** after loading a save. In VR open **Presets**. If the button is missing, check that the winning DLL is the 0.9.9 build with **CBPC import** in the startup line of KineticRig.log.
+Open **SKSE Menu Framework → Kinetic Rig → Preset preview → Import CBPC** after loading a save. In VR open **Presets**. If the button is missing, check that the winning DLL is the 0.9.13 build with **CBPC import** in the startup line of KineticRig.log.
 
 ## Choose the source files
 
@@ -22,7 +22,7 @@ The converter supports the supplied MOV weapon, shield, bow, bolt and quiver mou
 
 For a fixed preset, copy selected **CBPCBounceinterpolationconfig_Shape** files from the Shape Physics 3BA option into an otherwise empty `SKSE/Plugins/KineticRig/Import/` directory. Choose one Unified profile or one file per region. For example, combine **ShapeSmartChestBody100** and **ShapeSmartGlutesBody100** with the matching thighs and abdomen files. Choose **Scan KineticRig/Import**, review the regions and preview the body preset. Overlapping values are rejected. Some profiles supply only amplitude, leaving the installed spring settings in use.
 
-The main Plugins scan ignores this library because it contains many alternatives for each region. The converter captures the selected settings once. It does not follow the Shape Physics MCM's live interpolation, perform automatic outfit switching or provide CBPC's script API. Use the [SMP handoff](README.md#shape-physics-gt-softbody-and-ostim) for supported SMP setups.
+The main Plugins scan ignores this library because it contains many alternatives for each region. The converter captures the selected settings once. It does not follow the Shape Physics MCM's live interpolation, perform automatic outfit switching or provide CBPC's script API. Use the [SMP handoff](REFERENCE.md#shape-physics-gt-softbody-and-ostim) for supported SMP setups.
 
 ## Choose what to apply
 

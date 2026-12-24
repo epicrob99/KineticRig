@@ -11,7 +11,7 @@ The December 19 experiment predated Kinetic Rig. It timed one collision routine 
 | Strongest | 1,012.530 | 568.445 | 1.78× |
 | Additive | 957.096 | 516.683 | 1.85× |
 
-The dense batch amortized transfers and dispatch over many independent closest-point calculations. In the same run, 256 isolated closest-point pairs took 5.113 µs on CPU and 47.7785 µs on the CUDA round trip. The 1.8× figure cannot be used as a whole-engine, Kinetic Rig or Skyrim FPS claim. See the [original timing log](../CBPC/build/cuda-1.7.104/gpu-results.txt), [comparison code](../CBPC/tests/GpuTests.cpp) and [build targets](../CBPC/CMakeLists.txt).
+The dense batch amortized transfers and dispatch over many independent closest-point calculations. In the same run, 256 isolated closest-point pairs took 5.113 µs on CPU and 47.7785 µs on the CUDA round trip. The 1.8× figure cannot be used as a whole-engine, Kinetic Rig or Skyrim FPS claim. The original timing log (`build/cuda-1.7.104/gpu-results.txt`), comparison code (`tests/GpuTests.cpp`) and build targets (`CMakeLists.txt`) belong to a separate local CBPC checkout.
 
 ## Moving springs and collisions
 

@@ -36,6 +36,6 @@ The GPU replay links the Kinetic Rig 0.4.0 release rig library. It uses FP32, sp
 
 ## Local measurements
 
-[Summary CSV](build/comparison/summary.csv) includes medians, p95, per-run medians, timing deltas, throughput changes and controls. The rows named parallel, async_cuda and async_vulkan are the main completion comparison. Rows submit_cuda and submit_vulkan exclude waiting. Rows cuda and vulkan use synchronous completion. The CPU scheduling controls are serial, actor (actor-only parallelism), onegroup and singletons.
+The local summary file `build/comparison/summary.csv` includes medians, p95, per-run medians, timing deltas, throughput changes and controls. The rows named parallel, async_cuda and async_vulkan are the main completion comparison. Rows submit_cuda and submit_vulkan exclude waiting. Rows cuda and vulkan use synchronous completion. The CPU scheduling controls are serial, actor (actor-only parallelism), onegroup and singletons.
 
-[Run 1](build/comparison/replay-101.csv) · [Run 2](build/comparison/replay-202.csv) · [Run 3](build/comparison/replay-303.csv)
+The summary and three runs (`replay-101.csv`, `replay-202.csv` and `replay-303.csv`) were local build outputs. This repository contains only the report for 0.4.0.

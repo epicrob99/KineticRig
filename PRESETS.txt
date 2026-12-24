@@ -1,10 +1,10 @@
-Kinetic Rig 0.9.9  |  Presets and automatic rules
+Kinetic Rig 0.9.13  |  Presets and automatic rules
 
 For an upgrade, back up SKSE/Plugins/KineticRig.ini and keep it visible
 through the first launch. Choose Translate 0.9.5 / 0.9.6 tuning in the full
 FOMOD, or use Custom to reselect previous installer levels. In MO2 use Merge.
 The plugin converts saved percentages into SKSE/Plugins/KineticRig/User.ini.
-The installer supplies Defaults.ini. See README.md for the conversion table.
+The installer supplies Defaults.ini. See REFERENCE.md for the conversion table.
 
 To convert CBPC motion, keep cbp.dll disabled and choose Preset preview > Import CBPC.
 See Data/KineticRig/CBPC-IMPORT.md for hair, clothing and accessories.
