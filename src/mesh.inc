@@ -22,7 +22,8 @@ struct LiveMesh {
     std::string family;
     unsigned count=0,visited=0,geometries=0,culled=0,skinned=0,largest=0;
     bool inspectAddon=false;
-    bool inspectMale=false;
+    bool inspectMale=false,inspectChest=false;
+    unsigned chestWeights=0;
     unsigned maleWeights=0;
     // A covered body can be split across several skinned garments. Select
     // per helper so a cropped body does not hide the shirt or pants.
@@ -52,14 +53,14 @@ struct LiveMesh {
         return {buf->rawVertexData,unsigned(part->vertexCount),unsigned(desc.GetSize()),
             unsigned(desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_SKINNING))};
     }
-    unsigned weightedHelpers(RE::NiSkinInstance* instance)const{
+    unsigned weightedHelpers(RE::NiSkinInstance* instance,bool chest=false)const{
         __try{
             auto data=instance->skinData.get();
             auto count=data->GetBoneCount();
             if(count>512||!count||!data->GetBoneDataAddress(0))return 0;
             unsigned mask=0,missing=0,bits[512]{};
             for(unsigned i=0;i<count;++i){
-                if(auto name=boneName(instance,i))bits[i]=himboBit(name);
+                if(auto name=boneName(instance,i))bits[i]=chest?chestBit(name):himboBit(name);
                 if(!bits[i])continue;
                 if(data->GetBoneDataVerts(i))mask|=bits[i];else missing|=bits[i];
             }
@@ -118,6 +119,7 @@ struct LiveMesh {
         auto n=instance->skinPartition->vertexCount;
         ++skinned;
         if(n<=65535)largest=std::max(largest,unsigned(n));
+        if(inspectChest&&n>0&&n<=65535&&chestWeights!=63)chestWeights|=weightedHelpers(instance.get(),true);
         if(inspectMale&&n>0&&n<=65535){
             auto bits=weightedHelpers(instance.get());maleWeights|=bits;
             for(size_t i=0;i<surfaces.size();++i)if(bits&(1u<<i)){

@@ -2,9 +2,18 @@
 
 Kinetic Rig replaces CBPC for body movement and collisions in Skyrim SE and AE. It includes profiles for **CBBE 3BA, UBE, BHUNP and HIMBO**.
 
-**[Download v0.9.13 for your mod manager](https://github.com/epicrob99/KineticRig/releases/download/v0.9.13/KineticRig-0.9.13-FOMOD.zip)** · [Release notes](https://github.com/epicrob99/KineticRig/releases/tag/v0.9.13)
+**[Download v0.9.14 for your mod manager](https://github.com/epicrob99/KineticRig/releases/download/v0.9.14/KineticRig-0.9.14-FOMOD.zip)** · [Release notes](https://github.com/epicrob99/KineticRig/releases/tag/v0.9.14)
 
 **This release is experimental.** Use a separate mod manager profile and test save. Keep each save with its matching `.skse` file.
+
+## New in v0.9.14
+
+- **Give the crowd a break.** In **Rig options**, enable **Pause clothed NPCs in crowds** and choose the NPC count and radius. Defaults are 12 NPCs within 2,048 units. The switch starts off and never pauses the player.
+- **Find a quiet rig.** Aim at an NPC, choose **Physics → Inspect target physics**, resume briefly and reopen the menu. Check body weights, armor rules and active bones.
+- **Tune a single bone.** Under **Rig options → Bone editor and collision view**, read the player or target, resume, then pick a bone. Saved edits apply to everyone with that body type.
+- The optional 3BA connection retries after slow loads. The solver softens hard landings. A new guard yields chest motion during external poses when Touching You is loaded.
+
+[Settings, upgrade notes and testing limits](REFERENCE.md#crowds-and-bone-editing)
 
 ## What you can do
 
@@ -14,7 +23,7 @@ Kinetic Rig replaces CBPC for body movement and collisions in Skyrim SE and AE. 
 
 ## What's new since v0.9.6
 
-| Feature | What you can do in v0.9.13 |
+| Feature | What you can do in v0.9.14 |
 | --- | --- |
 | Regional editor | Try a change on one body part under **Preset preview → Regional editor**. Apply it to a group or one NPC, even for a single playthrough. |
 | Preset imports | Bring over [NBCPP presets and assignments](REGIONAL-PRESETS.md) or supported [CBPC settings](CBPC-IMPORT.md) for bodies, hair and equipment. |

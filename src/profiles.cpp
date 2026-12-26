@@ -196,6 +196,35 @@ void Library::loadSettings(const fs::path& plugins){
     }
     farRange=std::max(nearRange,farRange);
 }
+std::optional<BoneEdit> BoneEdit::parse(std::string_view text){
+    BoneEdit edit;
+    for(auto field:{&edit.motion,&edit.stiffness,&edit.damping,&edit.contact,&edit.radius}){
+        auto [end,err]=std::from_chars(text.data(),text.data()+text.size(),*field);
+        if(err!=std::errc{}||*field<0||*field>200)return {};
+        text.remove_prefix(end-text.data());
+        if(field!=&edit.radius){
+            if(text.empty()||text.front()!=',')return {};
+            text.remove_prefix(1);
+        }
+    }
+    if(!text.empty()||edit.stiffness<25||edit.damping<25||edit.radius<25)return {};
+    return edit;
+}
+std::string BoneEdit::encode()const{
+    return std::format("{},{},{},{},{}",motion,stiffness,damping,contact,radius);
+}
+void BoneEdit::apply(Rule& rule)const{
+    auto& b=rule.body;
+    if(motion!=100)b.response.w=std::min(2.f,b.response.w*(motion*.01f));
+    if(contact!=100)b.tune.x=std::min(4.f,b.tune.x*(contact*.01f));
+    for(auto axis:{"x","y","z"}){
+        if(stiffness!=100)for(auto name:{"mul.spring","mul.angular"})
+            regional::adjust(rule,std::string(name)+axis,stiffness*.01f,0);
+        if(damping!=100)for(auto name:{"mul.drag","mul.angulardrag"})
+            regional::adjust(rule,std::string(name)+axis,damping*.01f,0);
+    }
+    if(radius!=100)regional::adjust(rule,"mul.radius",radius*.01f,0);
+}
 void Library::readSettings(std::istream& ini){
     std::string section;
     for(std::string raw;std::getline(ini,raw);){
@@ -207,6 +236,12 @@ void Library::readSettings(std::istream& ini){
         auto [key,value]=split(line,'=');
         auto original=[&]{return trim(split(raw.substr(0,raw.find_first_of(";#")),'=').second);};
         if(section=="[physics]"&&key=="enabled")physicsEnabled=number(value,physicsEnabled)!=0;
+        if(section=="[boneoverrides]"){
+            if(auto edit=BoneEdit::parse(value);edit&&key.contains('|')){
+                if(*edit==BoneEdit{})boneEdits.erase(key);else boneEdits[key]=*edit;
+            }else warnings.push_back("Invalid bone override "+key);
+            continue;
+        }
         upkeep.read(section,key,value);
         if(section=="[regionalfsmp]"){
             bool on=value=="1"||value=="true"||value=="on";
@@ -274,6 +309,10 @@ void Library::readSettings(std::istream& ini){
         }
         int v=int(number(value,-1));if(v<0)continue;
         if(key=="asynchronous"){async=v!=0;adaptive=v==2;}
+        else if(key=="crowdclothes")clothes.enabled=v!=0;
+        else if(key=="crowdnpcs")clothes.threshold=std::clamp(v,1,256);
+        else if(key=="crowdrange")clothes.radius=std::clamp(v,1,8192);
+        else if(key=="interactionguard")interactionGuard=v!=0;
         else if(key=="dynamicbudget")dynamicBudget=v!=0;
         else if(key=="targetfps")targetFPS=std::clamp(v,30,240);
         else if(key=="mainbudgetus")mainBudgetUs=std::clamp(v,100,10000);
@@ -759,6 +798,8 @@ std::vector<Rule> Library::bind(const ActorInfo& a,const Options& opt,Layers lay
     std::vector<Rule> out;
     for(auto& [key,n]:nodes){
         auto& r=n.rule;
+        if(!boneEdits.empty())if(auto it=boneEdits.find(BoneEdit::key(a.body,r.name));it!=boneEdits.end())
+            it->second.apply(r);
         if(a.motionOff||!opt.allows(key))r.moving=false;
         if(a.motionOff)r.affected=false;
         if(r.moving||r.source)out.push_back(std::move(r));

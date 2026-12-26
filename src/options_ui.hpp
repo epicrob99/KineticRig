@@ -15,6 +15,10 @@ struct MenuPage {
     void (*sameLine)(float,float){};
     bool (*closeMenu)(){};
     struct Size {float x,y;};
+    void (*dummy)(Size){};
+    void (*itemOrigin)(Size*){};
+    void* (*drawList)(){};
+    void (*circle)(void*,Size,float,unsigned,int,float){};
     bool (*beginTable)(const char*,int,int,Size,float){};
     bool (*nextColumn)(){};
     void (*endTable)(){};
@@ -45,6 +49,14 @@ struct MenuPage {
         nextColumn=reinterpret_cast<decltype(nextColumn)>(find("igTableNextColumn"));
         endTable=reinterpret_cast<decltype(endTable)>(find("igEndTable"));
         width=reinterpret_cast<decltype(width)>(find("igSetNextItemWidth"));
+        auto version=reinterpret_cast<const char*(*)()>(find("igGetVersion"));
+        // cimgui 1.90 uses output parameters for ImVec2. Do not assume that ABI on other versions.
+        if(version&&std::string_view(version()).starts_with("1.90.")){
+            dummy=reinterpret_cast<decltype(dummy)>(find("igDummy"));
+            itemOrigin=reinterpret_cast<decltype(itemOrigin)>(find("igGetItemRectMin"));
+            drawList=reinterpret_cast<decltype(drawList)>(find("igGetWindowDrawList"));
+            circle=reinterpret_cast<decltype(circle)>(find("ImDrawList_AddCircle"));
+        }
         return print&&radio&&small;
     }
     bool advanced()const{return slider&&check&&combo&&decimal&&sameLine;}
@@ -89,6 +101,12 @@ struct MenuPage {
         toggle("Use camera direction",L"UseCamera",v.camera);
         toggle("Require line of sight",L"RequireVisibility",v.lineOfSight);
         integer("Updates to skip",L"SkipUpdates",v.skip,0,8);
+        print("Crowded areas / NPC body motion",nullptr);
+        toggle("Pause clothed NPCs in crowds",L"CrowdClothes",v.clothes.enabled);
+        integer("Nearby NPC threshold",L"CrowdNPCs",v.clothes.threshold,1,256);
+        integer("Crowd radius (game units)",L"CrowdRange",v.clothes.radius,1,8192);
+        print("Counts loaded living adult NPCs around you before the actor limit. Clothes only.",nullptr);
+        toggle("Touching You interaction guard",L"InteractionGuard",v.interactionGuard);
         print("Contacts and mesh fitting",nullptr);
         integer("Contacts per bone",L"ContactsPerBone",v.contacts,1,4);
         if(decimal("Chain slack",&v.slack,0,4,"%.3f",0)){

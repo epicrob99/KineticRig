@@ -1,6 +1,6 @@
-# Import CBPC motion in Kinetic Rig 0.9.13
+# Import CBPC motion in Kinetic Rig 0.9.14
 
-Open **SKSE Menu Framework → Kinetic Rig → Preset preview → Import CBPC** after loading a save. In VR open **Presets**. If the button is missing, check that the winning DLL is the 0.9.13 build with **CBPC import** in the startup line of KineticRig.log.
+Open **SKSE Menu Framework → Kinetic Rig → Preset preview → Import CBPC** after loading a save. In VR open **Presets**. If the button is missing, check that the winning DLL is the 0.9.14 build with **CBPC import** in the startup line of KineticRig.log.
 
 ## Choose the source files
 

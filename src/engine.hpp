@@ -148,7 +148,36 @@ struct ShapeScale {
 };
 // Value snapshot shared by the settings UI and the game thread. Never copy
 // the loaded profiles or pass Skyrim objects through the menu callback.
+inline unsigned chestBit(std::string_view name){
+    if(name.size()!=10||(!name.starts_with("L Breast0")&&!name.starts_with("R Breast0"))||
+        name.back()<'1'||name.back()>'3')return 0;
+    return 1u<<((name[0]=='R'?3:0)+name.back()-'1');
+}
+// Compare only externally changed components. A normal animation reset to rest is harmless.
+inline bool interactionMoved(float distance2,float rotationDelta2){
+    return distance2>.09f||rotationDelta2>.0055f; // 0.3 game units or approx. 3 degrees
+}
+struct BoneEdit {
+    int motion=100,stiffness=100,damping=100,contact=100,radius=100;
+    bool operator==(const BoneEdit&)const=default;
+    static std::optional<BoneEdit> parse(std::string_view text);
+    std::string encode()const;
+    void apply(Rule& rule)const;
+    static std::string key(const std::string& body,const std::string& name){
+        return lower(body+"|"+name);
+    }
+};
+struct CrowdOptions {
+    bool enabled=false;
+    int threshold=12,radius=2048;
+    bool inside(float squared)const{return enabled&&squared>=0&&squared<=float(radius*radius);}
+    bool pause(int count,float squared,bool player,int armor)const{
+        return !player&&armor==int(ArmorTier::clothes)&&inside(squared)&&count>=threshold;
+    }
+};
 struct RigOptions {
+    CrowdOptions clothes;
+    bool interactionGuard=true;
     std::array<ShapeScale,5> calibration{};
     bool alwaysMeasure=false;
     std::string playerBody="auto",defaultBody="auto";
@@ -168,6 +197,7 @@ struct RigOptions {
     }
 };
 struct Library : RigOptions {
+    std::map<std::string,BoneEdit> boneEdits;
     maintenance::Config upkeep;
     RegionalFSMP regionalFSMP;
     struct Native {

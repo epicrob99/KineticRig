@@ -38,7 +38,7 @@ target_compile_definitions(recheck PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
             z.extractall(folder)
             xml=ET.fromstring(z.read("fomod/ModuleConfig.xml"))
         current_root=folder/"release"
-        with ZipFile(Path("dist/0.9.13-Bundle/KineticRig-0.9.13-FOMOD.zip")) as z:
+        with ZipFile(Path("dist/0.9.14-Bundle/KineticRig-0.9.14-FOMOD.zip")) as z:
             z.extractall(current_root)
             current_xml=ET.fromstring(z.read("fomod/ModuleConfig.xml"))
         def stage(root,tree,dst,custom):

@@ -27,6 +27,14 @@ struct TestModel {
     std::vector<std::pair<ID,std::string>> actors{{42,"NPC [0000002A]"}};
 };
 void uiTests(){
+    Handshake link;
+    check(link.due(0)&&!link.fallback()&&!link.due(0));
+    check(link.due(2)&&link.fallback());
+    for(int n=2;n<12;++n)check(link.due(2));
+    check(!link.due(0)&&!link.due(1));
+    for(int n=0;n<6;++n)check(!link.due(2));
+    check(link.due(2));
+    link.restart();check(link.due(0)&&link.attempts==1);
     TestModel model;
     TestUI ui{"Toggle player SMP"};
     drawControls(ui,model);check(model.work.empty()&&!model.changed);

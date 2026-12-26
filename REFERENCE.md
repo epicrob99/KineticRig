@@ -1,8 +1,32 @@
-# Kinetic Rig 0.9.13 reference
+# Kinetic Rig 0.9.14 reference
 
 [Quick start](README.md) · [Installation](#installation-and-upgrade) · [Upgrading from 0.9.5 or 0.9.6](#upgrade-from-095-or-096) · [Startup problems](#if-skyrim-exits-immediately) · [VR](#skyrim-vr-menu) · [Live controls](#live-controls) · [Armor](#armor-response) · [Build](#build)
 
 Kinetic Rig is licensed under the [GNU General Public License version 3](LICENSE) (GPL-3.0-only). Third-party components retain their own licenses. See [third-party notices](licenses/).
+
+## Crowds and bone editing
+
+**Upgrading to 0.9.14**. Install the complete FOMOD on a separate test profile. Back up personal INIs, presets, saves and SKSE co-saves. Replace the previous package and reselect the same integration. The DLL and native scripts must match. Remove the optional always-off example 90-ClothedNPCs.ini if you want motion to resume outside crowds.
+
+**Crowd control**. In Rig options, turn on **Pause clothed NPCs in crowds**. The defaults below also work in SKSE/Plugins/KineticRig/User.ini.
+
+```ini
+[Population]
+CrowdClothes=0
+CrowdNPCs=12
+CrowdRange=2048
+InteractionGuard=1
+```
+
+Use 1 to enable CrowdClothes. The threshold accepts 1–256 NPCs and the radius accepts 1–8192 game units from the player. The counter uses loaded, living, high-process adult NPCs in range, including followers and NPCs behind you. It runs before camera filters, line of sight and the physics budget. NPCs count regardless of outfit. At or above the threshold, nearby NPCs classified as Clothes lose Kinetic Rig body motion and contact response. The player, other armor classes, independent attachment physics and external simulators keep their settings. Animated contact sources stay available. Moving outside the radius, falling below the count or switching it off restores the usual rules. The Physics page shows the count and number paused. Motion range and actor limits still apply.
+
+**Inspect an NPC**. Aim at the actor and use Physics → Inspect target physics. Resume and reopen the menu. KineticRig.log also records the result. For a 3BA target, look for six weighted chest bones. A zero count can also mean inaccessible skin data. Compare a known weighted outfit and check the actual BodySlide output. If no actors are active, check the actor and combat limits, motion range, visibility and controller ownership. For a baseline, set Updates to skip to 0 and Breast damping to 100%.
+
+**Bone editor and collision view**. Open this panel in Rig options. Choose Read player bones or Read target bones, resume with physics enabled and reopen the panel. Pick a node and compare front, side and top projections. Gold previews the selected radius, cyan marks sources and green marks other receivers. Circles along a capsule approximate its extent. This is a snapshot of the rig on one actor, independent of actual contact hits. The diagram uses the ImGui 1.90 framework API or the VR panel. Other APIs retain numerical data.
+
+Choose Save bone, resume and read again. Edits multiply the selected bone's motion, stiffness, damping, contact gain and collision radius for **all actors with the same body type**. Mesh fitting and regional sliders can further affect the result. These controls cannot create absent bones, weights or colliders. Use Reset draft to 100% and Save bone to remove an adjustment. Personal overrides live under [BoneOverrides] in User.ini. An example for left Breast02 at 75% motion is `3ba|L Breast02=75,100,100,100,100`. Use the regional editor for individual NPCs.
+
+**Interaction and landing checks**. With hcInteraction.dll loaded, InteractionGuard=1 yields the chest when external transforms depart from the bound pose. Kinetic Rig resumes after the pose returns and stays clear for 120 ms. Other animation mods changing the same bones may also trigger this guard. Switch it off in Rig options to compare. It cannot limit motion applied by another DLL. The solver also bounds high-speed vertical impulses for breast bones. Report the interaction, preset and inspection log if stretching or twitching persists.
 
 ## 0.9.13 experimental release
 
@@ -16,7 +40,7 @@ Open **Preset preview → Regional editor** to give the player, nearby NPCs or g
 
 HIMBO now has a native physics profile and a local weight generator. The release also adds optional RaceMenu filters, size-based blends, OStim participant rules, GT Ultra preview, an FSMP XML tool and per-actor file maps. Read the [0.9.13 setup and limitations](ROADMAP-0913.md) before enabling these features. This build still needs live testing. It includes no user meshes, NBCPP plugin or CBPC runtime.
 
-Upgrading from 0.9.8 or 0.9.8.1? Install the complete 0.9.13 FOMOD, disable the previous contact hotfix and keep your personal output. Reimport saved NBCPP data to generate the new filters.
+Upgrading from 0.9.8 or 0.9.8.1? Install the complete 0.9.14 FOMOD, disable the previous contact hotfix and keep your personal output. Reimport saved NBCPP data to generate the new filters.
 
 ## Testing hand and forearm contact
 
@@ -32,11 +56,11 @@ The supplied arm shapes approximate palms and forearms. They do not track indivi
 
 Open **Kinetic Rig → Preset preview → Import NBCPP → Scan saved data**. The full installer includes 60 stock choices. To migrate personal data, first copy your saved files to **SKSE/Plugins/KineticRig/Import/NBCPP/**. Choose **Save presets only** or **Save presets and activate assignments**. Neither NBCPP nor CBPC is required. Disable both plugins. See [regional presets](REGIONAL-PRESETS.md) for file layout, limitations and rollback.
 
-Upgrading from 0.9.7? Preserve User.ini, assignments, personal presets and your previous installer choices. Install the full 0.9.13 FOMOD. The tuning format remains 0.9.7, so versioned sliders keep their scale.
+Upgrading from 0.9.7? Preserve User.ini, assignments, personal presets and your previous installer choices. Install the full 0.9.14 FOMOD. The tuning format remains 0.9.7, so versioned sliders keep their scale.
 
 ## Upgrade from 0.9.5 or 0.9.6
 
-Install **KineticRig-0.9.13-FOMOD.zip** as one complete mod. Kinetic Rig translates your saved sliders on the first successful launch. You don't need a separate update mod.
+Install **KineticRig-0.9.14-FOMOD.zip** as one complete mod. Kinetic Rig translates your saved sliders on the first successful launch. You don't need a separate update mod.
 
 1. **Back up the active `SKSE/Plugins/KineticRig.ini` before updating.** Include any personal presets, rules and imports. In MO2 check Overwrite and any configured output folder for the winning files.
 2. Choose **Translate 0.9.5 / 0.9.6 tuning** for Medium installer defaults. If you used different bounciness or gravity levels, choose **Custom** and reselect those levels for the closest match. Both routes convert your saved sliders. Reselect your Native 3BA option on the last screen.

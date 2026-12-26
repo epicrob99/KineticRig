@@ -1,4 +1,12 @@
-# Kinetic Rig 0.9.13 verification
+# Kinetic Rig 0.9.14 verification
+
+Local tests exercise the count and distance boundaries, player and armor exclusions, equipment retention, released motion slots, script stops, reactivation, settings persistence, exact bone targeting and collision projection. The native bridge test covers retry timing and the two dispatch routes. Compiled script property types and record IDs were checked against local 3BA and OBody fix files. The collision diagram ran in a host ImGui context using SKSE Menu Framework 1.90.8.
+
+In a synthetic 3BA center-bone replay, vertical travel at 600 units per second stopped after half a second. The guarded peak versus the same job with the chest flag off was 1.456 vs 1.768 units at 30 Hz, 1.523 vs 1.842 at 60 Hz and 1.568 vs 1.861 at 120 Hz. Both scalar and AVX2 runs settled. This compares the solver path within this build. It does not quantify visual improvement in Skyrim.
+
+Live verification is still needed for modded saves, Touching You poses, 3BA script startup and crowd transitions. The older in-game observations below are specific to their named releases.
+
+## Kinetic Rig 0.9.13 verification
 
 An isolated portable MO2 profile on Skyrim 1.7.104.0 ran the SKSE plugin in the Bannered Mare with XP32, SKSE Menu Framework and converted HIMBO clothing. CBPC, NBCPP, FSMP and OStim were absent. A separate local test plugin requested a named disposable save and reload and equipped four outfits without saving those changes. It is excluded from the release. The direct start and the reload each produced a seven-rig check with no invalid transforms or detached bones. The player-only KR reset fired after load with Cell and Teleport disabled.
 

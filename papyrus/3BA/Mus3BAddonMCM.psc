@@ -59,7 +59,22 @@ Int KRSession
 Int KRRevision
 
 Function KRLoad(Int session)
-    If !KineticRig3BA.Current(session) || !PM || !PM.ActorPhysicsList
+    If !KineticRig3BA.Current(session)
+        Return
+    EndIf
+    ; Only recover empty links. The DLL still checks all identities before accepting the snapshot.
+    If !PM
+        PM = Game.GetFormFromFile(0x84A, "3BBB.esp") as Mus3BPhysicsManager
+    EndIf
+    If !PM
+        KineticRig3BA.Problem(session, 2)
+        Return
+    EndIf
+    If !PM.ActorPhysicsList
+        PM.ActorPhysicsList = Game.GetFormFromFile(0x849, "3BBB.esp") as FormList
+    EndIf
+    If !PM.ActorPhysicsList
+        KineticRig3BA.Problem(session, 3)
         Return
     EndIf
     GoToState("")
@@ -127,8 +142,10 @@ Function KRLoad(Int session)
     records[21] = FAspell
     records[22] = FMultispell
     records[23] = PM
-    KRSession = session
-    KRRevision = 0
+    If KRSession != session
+        KRSession = session
+        KRRevision = 0
+    EndIf
     KineticRig3BA.Attach(session, Self, PM.ActorPhysicsList, v, records)
 EndFunction
 
@@ -190,7 +207,7 @@ Event OnGameReload()
     UpdateKeyRegistration()
 EndEvent
 Int Function GetVersion()
-    Return 13
+    Return 14
 EndFunction
 Function P_Toggle(Bool toggle)
     KineticRig3BA.Request(None, 18, toggle as Int)

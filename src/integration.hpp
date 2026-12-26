@@ -27,6 +27,20 @@ inline unsigned blockedSlot(std::uint32_t mask,const auto& items,auto worn){
     return 0;
 }
 inline constexpr const char* labels[]={"Breast","Belly","Butt","Thigh","Vagina","VaginaCollision"};
+// The retry window advances in playable time only. A late answer stays valid.
+struct Handshake {
+    int attempts=0;
+    float delay=0;
+    void restart(){*this={};}
+    bool due(float elapsed){
+        delay-=std::clamp(elapsed,0.f,2.f);
+        if(delay>0)return false;
+        ++attempts;
+        delay=attempts<12?2.f:15.f;
+        return true;
+    }
+    bool fallback()const{return attempts%2==0;}
+};
 struct Settings {
     std::array<int,count> v{78,73,3,1,1,1,1,0,0,1,1,1,0,1,1,1,1,1,1,1,0,0};
     int& operator[](int i){return v.at(i);}

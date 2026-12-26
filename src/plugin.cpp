@@ -41,6 +41,7 @@
 #include "compat.hpp"
 #include "grip.hpp"
 #include "options_ui.hpp"
+#include "bone_editor.hpp"
 #include "vr_panel.hpp"
 #include "ini_writes.hpp"
 #include "scheduler.hpp"
@@ -112,7 +113,18 @@ struct Bone {
     int region=-1;
     std::string key;
     RE::NiPointer<Object> object;
-    RE::NiTransform base,last,world,parentWorld;
+    RE::NiTransform base,last,world,parentWorld,rest;
+    bool displaced()const{
+        if(!breast||!rule.moving||!object->parent||object->parent!=boundParent)return false;
+        const auto& local=object->local;
+        float d=applied&&local.translate==last.translate?0.f:local.translate.GetSquaredDistance(rest.translate);
+        float r=0;
+        if(!applied||local.rotate!=last.rotate)for(int i=0;i<3;++i)for(int j=0;j<3;++j){
+            float diff=local.rotate.entry[i][j]-rest.rotate.entry[i][j];
+            r+=diff*diff;
+        }
+        return interactionMoved(d,r);
+    }
     unsigned token=0;
     bool applied=false;
     HeldPose held;
@@ -176,6 +188,8 @@ struct Skeleton {
     std::vector<Text> emptyEquipment;
     compat::Owner smpOwner=compat::Owner::local;
     int chestPercent=-1;
+    bool interacting=false;
+    Clock::time_point yieldUntil{};
     ActorInfo info{};
     Drivers routed{};
     std::map<int,maintenance::Monitor> monitors;
@@ -184,7 +198,7 @@ struct Skeleton {
     std::optional<SliderSettings> sliders;
     Clock::time_point inspect{};
     bool dirty=true,seen=false,resync=false;
-    bool collisions=true,external=false;
+    bool collisions=true,external=false,crowdPaused=false;
     int detail=0;
     Clock::time_point nextMesh{};
     unsigned fitted=0;
@@ -236,7 +250,7 @@ struct Skeleton {
         for(auto& b:bones){if(restore)b.release();b.freeSlot();}
         moving.clear();bones.clear();absentAttachments.clear();emptyEquipment.clear();
         monitors.clear();guardPosition.reset();
-        root.reset();dirty=true;external=false;smpOwner=compat::Owner::local;chestPercent=-1;
+        root.reset();interacting=false;yieldUntil={};dirty=true;external=false;smpOwner=compat::Owner::local;chestPercent=-1;
     }
     // A simulated ancestor may still carry our previous output. Recompose
     // through the animation's local transforms without touching the scene.
@@ -435,6 +449,15 @@ struct State {
     Assignments assignments;
     bool measureZones=false;
     ShapePopulation population;
+    bool touchingYou=false;
+    int observed=0;
+    std::atomic_int nearbyCount=0,pausedCount=0;
+    std::string crowdStatus()const{
+        auto& c=menuOptions.clothes;
+        int total=nearbyCount.load();
+        return std::format("Nearby NPCs {} / {} within {} units | {} | {} clothed NPCs paused",
+            total,c.threshold,c.radius,total>=c.threshold?"active":"below threshold",pausedCount.load());
+    }
     std::map<Id,RE::TESFaction*> assignmentFactions;
     std::atomic_int breastScale=100,contactScale=100,dragScale=100;
     unsigned ticks=0;
@@ -456,7 +479,9 @@ struct State {
         }
         log(std::format("SOS/TNG helpers enabled mask {:02X}, SMP declarations {:02X}",addonAllowed,addonSmp));
     }
+    BoneEditor boneEditor;
     void reportAddon(Actor* actor){
+        BoneEditor snapshot;
         std::string report;
         if(!actor)report="Aim at a loaded NPC and try again.";
         else if(!eligible(actor))report="Outside the adult NPC rig filter.";
@@ -472,6 +497,28 @@ struct State {
             if(auto at=crowd.find(id);at!=crowd.end()){
                 auto& rig=at->second;
                 auto& info=rig.info;
+                snapshot.body=info.body;
+                snapshot.notice=std::format("Snapshot {:08X} / {}",id,armorNames.at(info.armor));
+                rig.capture();
+                auto inv=rig.root->world.rotate.Transpose();
+                for(auto& b:rig.bones){
+                    if(b.attachment||b.object->parent!=b.boundParent)continue;
+                    auto it=configs.boneEdits.find(BoneEdit::key(info.body,b.rule.name));
+                    BoneEditor::Entry row{b.rule.name,it==configs.boneEdits.end()?BoneEdit{}:it->second,
+                        b.slot>=0,b.rule.source,b.rule.affected};
+                    auto basis=frame(b.slot>=0||(b.rule.source&&rig.collisions)?b.world:b.object->world);
+                    for(auto& shape:b.rule.geometry){
+                        auto point=[&](Q q){
+                            auto v=BoneEditor::endpoint(basis,q,shape.scale);
+                            auto d=inv*(RE::NiPoint3{v.x,v.y,v.z}-rig.root->world.translate);
+                            return Q{d.x,d.y,d.z,v.w};
+                        };
+                        row.volumes.push_back({point(shape.a),point(shape.b)});
+                    }
+                    if(b.key=="l breast02")snapshot.selected=int(snapshot.rows.size());
+                    snapshot.rows.push_back(std::move(row));
+                }
+                if(!snapshot.rows.empty())snapshot.edit=snapshot.rows[snapshot.selected].saved;
                 auto owner=info.motionOff?"rules disabled":rig.external?"SBP":rig.smpOwner==compat::Owner::gt?
                     "GT":rig.smpOwner==compat::Owner::shape?"Shape SMP":"Kinetic Rig / per-node masks";
                 report+=std::format("{} / {} / {} / {} fitted / {}\n",info.body,armorNames.at(info.armor),
@@ -491,6 +538,28 @@ struct State {
                         info.physical[i]>=0?std::format(" / {:.2f} units -> {:.0f}%",info.physical[i],100*info.sizes[i]):
                         info.sizes[i]<0||i>=info.measured.size()?"":std::format(" / {} -> {:.0f}%",info.measured[i]<0?"fallback":std::format("mesh {:.0f}%",100*info.measured[i]),100*info.sizes[i]));
                 }
+                if(rig.crowdPaused)report+=std::format("Crowd rule paused Clothes ({} nearby, threshold {}, radius {}).\n",
+                    observed,configs.clothes.threshold,configs.clothes.radius);
+                if(info.motionOff)report+="Outfit or assignment rules disabled body motion. Check automatic rules.\n";
+                if(!rig.collisions)report+="Contacts outside range or reduced by the performance budget.\n";
+                if(rig.interacting)report+="Interaction guard yielded the chest to an external pose.\n";
+                if(rig.chestPercent==0)report+="Size adaptation detected a flat chest.\n";
+                if(auto bits=nativeOwners.mask(id))report+=std::format("Native 3BA ownership mask {:02X}. Check SMP groups and scene stops.\n",bits);
+                {
+                    std::lock_guard lock(guard);
+                    if(auto it=controls.find(id);it!=controls.end()&&!it->second.stopped.empty())
+                        report+=it->second.stopped.contains("")?"Actor stopped by script.\n":"Individual nodes stopped by script.\n";
+                }
+                if(info.female){
+                    if(info.body=="3ba"){
+                        LiveMesh check;check.inspectChest=true;check.find(rig.root.get());
+                        report+=std::format("Visible mesh / {} of 6 weighted 3BA breast bones detected.\n",std::popcount(check.chestWeights));
+                        if(!check.chestWeights)report+="Check NPC BodySlide output and outfit weights. Some meshes cannot be read.\n";
+                    }
+                    if(!std::ranges::any_of(rig.bones,[](auto& b){return b.breast&&b.slot>=0;}))
+                        report+="No active chest bones. Check skeleton, body selection, ownership and rules.\n";
+                    if(configs.skip)report+=std::format("Skipping {} updates. Try 0 for diagnosis.\n",configs.skip);
+                }
                 auto moving=std::ranges::count_if(rig.bones,[](auto& b){return b.slot>=0&&addon::bit(b.rule.name);});
                 report+=std::format("Skin nodes {} / linked helpers {} / active {} / SMP mask {:02X}\n",
                     std::popcount(rig.addonLinks.skin),std::popcount(rig.addonLinks.linked),moving,addonSmp);
@@ -502,15 +571,31 @@ struct State {
                 else if(nativeOwners.mask(id)&bridge::scene)report+="Paused by the 3BA scene bridge.";
                 else if(!moving)report+="No active helper motion. Check ownership and script stops.";
                 else report+="Kinetic Rig helper motion active.";
-            }else report+="Outside the current physics population. Move closer and try again.";
+            }else{
+                auto player=RE::PlayerCharacter::GetSingleton();
+                float d=std::sqrt(actor->GetPosition().GetSquaredDistance(player->GetPosition()));
+                report+=std::format("Outside physics population / {:.0f} units / range {} / current limit {} including player.\n",
+                    d,configs.bounceDistance,cap.load());
+                bool secondary=false;
+                if(!actor->Get3D(false))report+="No loaded third-person model.";
+                else if(cap.load()<=1)report+="Actor or combat limit is player only.";
+                else if(d>=configs.bounceDistance)report+="Outside motion range.";
+                else if(configs.lineOfSight&&!player->HasLineOfSight(actor,secondary))report+="Line of sight required.";
+                else if(configs.angle<360)report+="Check field of view, actor limit and high-process status.";
+                else report+="Check the actor limit, dynamic budget and high-process status.";
+            }
         }
         log("Regional physics inspection / "+report);
-        std::lock_guard lock(guard);addonReport=std::move(report);
+        std::lock_guard lock(guard);
+        snapshot.open=boneEditor.open;snapshot.view=boneEditor.view;
+        if(snapshot.rows.empty())snapshot.notice="No editable bones. "+report;
+        boneEditor=std::move(snapshot);addonReport=std::move(report);
     }
     grip::Policy gripPolicy;
     std::atomic_uint gripActions=0;
     std::atomic_int gripSources=-1;
     void readGrip(){
+        touchingYou=GetModuleHandleW(L"hcInteraction.dll")!=nullptr;
         gripPolicy={};
         gripSources=-1;
         if(!GetModuleHandleW(L"GRIP.dll")||!configs.gripEnabled)return;
@@ -591,6 +676,7 @@ struct State {
     void clear(){
         ++epoch;for(auto& [id,s]:crowd)s.clear();crowd.clear();population={};
         nodes=actors=contacts=delegated=full=medium=low=fittedNodes=playerFits=smpCount=0;
+        nearbyCount=pausedCount=0;
         playerReceivers=npcReceivers=0;
         playerHitFrames=npcHitFrames=0;
         playerChest=-1;
@@ -720,7 +806,7 @@ struct State {
             if(!obj&&extra)rig.absentAttachments.push_back(name);
             if(!obj||!obj->parent||obj==root||(extra&&!obj->AsNode())||!bound.insert(obj).second)continue;
             Bone bone;bone.rule=r;bone.region=RegionalDefaults::index(r.profile);bone.object.reset(obj);
-            bone.attachment=extra;bone.equipment=equipment;bone.boundParent=obj->parent;
+            bone.attachment=extra;bone.equipment=equipment;bone.boundParent=obj->parent;bone.rest=obj->local;
             bone.originalDrive=r.body.response.z;
             bone.key=lower(r.name);
             if(info.player&&r.source)bone.arm=grip::classify(bone.key);
@@ -907,14 +993,23 @@ struct State {
             rig.inspect=now+std::chrono::milliseconds(600+actor->GetFormID()%170);
         }
         bool external=owners.take(actor->GetFormID(),player,rig.info.female,rig.info.body,squared);
-        if(rig.resync||rig.external!=external){
+        // Release the complete chain, preserving third-party transforms. A fresh slot token
+        // invalidates queued poses and old velocity when the external edit returns to rest.
+        if(touchingYou&&configs.interactionGuard&&rig.info.female&&
+           std::ranges::any_of(rig.bones,[](const Bone& b){return b.displaced();}))
+            rig.yieldUntil=now+std::chrono::milliseconds(120);
+        const bool interacting=configs.interactionGuard&&now<rig.yieldUntil;
+        if(interacting!=rig.interacting){rig.interacting=interacting;rig.resync=true;}
+        const bool paused=configs.clothes.pause(observed,squared,player,rig.info.armor);
+        if(rig.resync||rig.external!=external||rig.crowdPaused!=paused){
+            rig.crowdPaused=paused;
             MotionMask mask;
             {
                 std::lock_guard lock(guard);
                 if(auto it=controls.find(actor->GetFormID());it!=controls.end())mask=it->second;
             }
             for(auto& b:rig.bones)if(!b.attachment&&
-                (external||rig.smpOwner!=compat::Owner::local||(b.breast&&rig.chestPercent==0)||
+                (paused||(interacting&&b.breast)||external||rig.smpOwner!=compat::Owner::local||(b.breast&&rig.chestPercent==0)||
                 b.rule.driver==Driver::disabled||(b.rule.driver==Driver::smp&&smpLoaded)||
                 smp.owns(actor->GetFormID(),b.key)))mask.set(b.key,false);
             bridge::merge(mask,nativeOwners.mask(actor->GetFormID()));
@@ -995,9 +1090,13 @@ struct State {
         }
         float threshold=std::cos(configs.angle*.00872664626f);
         std::vector<std::pair<float,RE::NiPointer<Actor>>> nearby;
+        // Count before budget, camera and range culling. An overload must never turn the switch off.
+        observed=0;
         if(auto lists=RE::ProcessLists::GetSingleton())for(auto h:lists->highActorHandles){
             auto a=h.get();if(!a||a.get()==player)continue;
             float d=a->GetPosition().GetSquaredDistance(player->GetPosition());
+            if(configs.clothes.inside(d)&&!a->IsDeleted()&&!a->IsDisabled()&&a->Get3D(false)&&
+               !a->IsDead()&&eligible(a.get()))++observed;
             if(d>=float(range*range)||configs.angle==0)continue;
             if(configs.angle<360&&d>96*96){
                 auto delta=a->GetPosition()-origin;delta.z+=70;
@@ -1036,6 +1135,10 @@ struct State {
         }
         std::erase_if(crowd,[&](auto& item){if(item.second.seen)return false;population.forget(item.first);item.second.clear();return true;});
         if(request)reportAddon(inspected.get());
+        if(configs.clothes.enabled){
+            nearbyCount=observed;
+            pausedCount=int(std::ranges::count_if(crowd,[](auto& entry){return entry.second.crowdPaused;}));
+        }
         smp.update(now);
         for(auto id:smp.resync)if(auto it=crowd.find(id);it!=crowd.end())it->second.resync=true;
         smp.resync.clear();
@@ -1748,7 +1851,7 @@ bool natives(VM* vm){
     vm->RegisterFunction("SetRigMix",script,mix,true);
     vm->RegisterFunction("PutVolume",script,putVolume,true);
     vm->RegisterFunction("RemoveVolume",script,removeVolume,true);
-    vm->RegisterFunction("ReleaseVersion",script,+[](Static*){return Text("0.9.13");});
+    vm->RegisterFunction("ReleaseVersion",script,+[](Static*){return Text("0.9.14");});
     journal.stage("Registered Kinetic Rig native API");
     return true;
 }
@@ -1804,7 +1907,8 @@ void render(MenuPage& page){
     MenuTiming timing;
     auto& s=state();std::unique_lock lock(s.guard);
     auto line=[&](std::string text){page.print(text.c_str(),nullptr);};
-    line("Kinetic Rig 0.9.13");line(s.status);
+    line("Kinetic Rig 0.9.14");line(s.status);
+    if(s.menuOptions.clothes.enabled)line(s.crowdStatus());
     page.print("Open Motion sliders for jiggliness and gravity (VR: Motion).",nullptr);
     MenuTiming::show(page);
     line(std::format("{} actors   {} bones   {} contacts",s.actors.load(),s.nodes.load(),s.contacts.load()));
@@ -1994,6 +2098,14 @@ void renderSafety(MenuPage& page){
 void renderOptions(MenuPage& page){
     MenuTiming timing;
     auto& s=state();std::lock_guard lock(s.guard);
+    s.boneEditor.show(page,[&](int who){
+        s.boneEditor.notice="Waiting for inspection. Resume with physics enabled.";
+        s.inspectRequest=who;
+    },[&](const std::string& key,const std::string& value){
+        save(std::wstring(key.begin(),key.end()).c_str(),std::wstring(value.begin(),value.end()).c_str(),L"BoneOverrides");
+        s.reload=true;
+    });
+    if(s.menuOptions.clothes.enabled)page.print(s.crowdStatus().c_str(),nullptr);
     if(page.options(s.menuOptions,save))s.optionsChanged=true;
     if(page.check&&page.check("Enable regional FSMP",&s.menuFSMP.enabled)){
         save(L"Enabled",s.menuFSMP.enabled?L"1":L"0",L"RegionalFSMP");s.reload=true;
@@ -2155,7 +2267,7 @@ void event(SKSE::MessagingInterface::Message* msg){
         s.handoffUpdates=0;s.bindings=0;s.pendingFrames=0;s.playerFits=0;
         s.dropped=0;s.missed=0;
         s.active=false;s.scheduled.reset();s.testRequested=false;s.clear();std::lock_guard lock(s.guard);
-        s.inspectRequest=0;s.addonReport.clear();
+        s.inspectRequest=0;s.addonReport.clear();s.boneEditor={};s.nearbyCount=s.pausedCount=0;
         s.furnitureEnds.clear();s.restorePlan.reset();s.archives.clear();s.maintenanceReport.clear();
         s.sceneSignals.clear();s.sceneChecks.clear();
         s.gtResult.clear();
@@ -2174,13 +2286,13 @@ void event(SKSE::MessagingInterface::Message* msg){
 }
 SKSE_PLUGIN_VERSION=[]{
     SKSE::PluginVersionData data;
-    data.PluginName("KineticRig");data.AuthorName("Kinetic Rig contributors");data.PluginVersion({0,9,13,0});
+    data.PluginName("KineticRig");data.AuthorName("Kinetic Rig contributors");data.PluginVersion({0,9,14,0});
     data.UsesAddressLibrary();data.UsesUpdatedStructs();data.CompatibleVersions({{1,7,104,0},{1,6,1170,0},{1,4,15,0},{1,4,15,1}});
     return data;
 }();
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* q,SKSE::PluginInfo* info){
     if(!q||q->IsEditor()||!info)return false;
-    *info={SKSE::PluginInfo::kVersion,"KineticRig",0x90D};
+    *info={SKSE::PluginInfo::kVersion,"KineticRig",0x90E};
     const auto v=q->RuntimeVersion();
     return v==REL::Version{1,7,104,0}||v==REL::Version{1,6,1170,0}||
            v==REL::Version{1,5,97,0}||v==REL::Version{1,4,15,0}||v==REL::Version{1,4,15,1};
@@ -2234,7 +2346,7 @@ bool loadPlugin(const SKSE::LoadInterface* skse,bool& retained){
     s.configs.loadSettings(plugins);s.enabled=s.configs.physicsEnabled;s.settings();
     if(dir)
         s.monitor=std::make_unique<SbpMonitor>(*dir/"softbody.log",plugins/"skyrim-runtime-extender"/"softbody.dll");
-    auto loaded="Loaded Kinetic Rig 0.9.13 on "+runtime.string(".")+" / CBPC import + standalone regional preset migration";
+    auto loaded="Loaded Kinetic Rig 0.9.14 on "+runtime.string(".")+" / CBPC import + standalone regional preset migration";
     journal.stage("Registering SKSE callbacks");
     // At plugin load, use SKSE's deferred callback directly. CommonLib's
     // Register wrapper first resolves the game's VM singleton through REL.

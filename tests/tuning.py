@@ -31,8 +31,8 @@ def install(package, directory):
         assert not any(n.lower().endswith(("/skse/plugins/kineticrig.ini","/skse/plugins/kineticrig/user.ini")) for n in z.namelist())
         z.extractall(directory)
     groups = []
-    assert xml.findtext("moduleName")=="Kinetic Rig 0.9.13"
-    assert ET.parse(directory/"fomod/info.xml").findtext("Version")=="0.9.13"
+    assert xml.findtext("moduleName")=="Kinetic Rig 0.9.14"
+    assert ET.parse(directory/"fomod/info.xml").findtext("Version")=="0.9.14"
     pages=xml.findall("./installSteps/installStep")
     assert [p.get("name") for p in pages]==["Installation mode","Gravity by size","Bounciness","Native 3BA Integration"]
     assert pages[0].find("visible") is None and pages[-1].find("visible") is None

@@ -127,6 +127,12 @@ inline void simulate(Scene& scene,int i){
     // Drive from the change of world velocity. Constant travel should settle.
     V previous=xyz(h.drive);
     V raw=reset?zero():movement*(R(1)/maximum(dt,R(0.003)));
+    // Compress only fast vertical travel before filtering. Clipping the kick
+    // alone leaves a large stored drive that can rebound on the next frame.
+    if(j.quality.z>0&&abs(raw.z)>R(100)){
+        R excess=abs(raw.z)-R(100);
+        raw.z=(raw.z<0?R(-1):R(1))*(R(100)+R(100)*excess/(R(100)+excess));
+    }
     // curve.w shortens the usual 25 ms filter. drag.w optionally couples
     // the spring to parent velocity as well as acceleration.
     V drive=previous+(raw-previous)*(dt/(dt+(R(0.025)-R(j.curve.w))));

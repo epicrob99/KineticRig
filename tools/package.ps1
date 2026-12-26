@@ -8,7 +8,7 @@ try {
     foreach($dir in @('core/SKSE/Plugins','core/KineticRig','core/Scripts','fomod')){
         New-Item -ItemType Directory -Force "$stage/$dir" | Out-Null
     }
-    $out=Join-Path $root 'dist/0.9.13-Bundle'
+    $out=Join-Path $root 'dist/0.9.14-Bundle'
     New-Item -ItemType Directory -Force $out | Out-Null
     Copy-Item "$bin/KineticRig.dll" "$stage/core/SKSE/Plugins"
     & $Python tests/loader.py "$stage/core/SKSE/Plugins/KineticRig.dll"
@@ -50,10 +50,10 @@ try {
     Copy-Item settings/KineticRig.ini "$stage/core/SKSE/Plugins/KineticRig/Defaults.ini"
     @"
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
-<moduleName>Kinetic Rig 0.9.13</moduleName>
+<moduleName>Kinetic Rig 0.9.14</moduleName>
 </config>
 "@ | Set-Content "$stage/fomod/ModuleConfig.xml" -Encoding utf8
-    '<fomod><Name>Kinetic Rig</Name><Author>Kinetic Rig contributors</Author><Version>0.9.13</Version><Description>CPU secondary motion and contacts for Skyrim SKSE</Description></fomod>' | Set-Content "$stage/fomod/info.xml"
+    '<fomod><Name>Kinetic Rig</Name><Author>Kinetic Rig contributors</Author><Version>0.9.14</Version><Description>CPU secondary motion and contacts for Skyrim SKSE</Description></fomod>' | Set-Content "$stage/fomod/info.xml"
     & $Python tools/tune_3ba.py $stage
     if($LASTEXITCODE){throw 'Motion installer generation failed'}
     $schema=Join-Path $root 'external/ModConfig5.0-base.xsd'
@@ -63,7 +63,7 @@ try {
     $xml.XmlResolver=$null
     [void]$xml.Schemas.Add($null,$schema)
     $xml.Validate($null)
-    $archive=Join-Path $out 'KineticRig-0.9.13-FOMOD.zip'
+    $archive=Join-Path $out 'KineticRig-0.9.14-FOMOD.zip'
     Compress-Archive "$stage/*" $archive -Force
     & ./tests/fomod.ps1 -Archive $archive
     $zip=[IO.Compression.ZipFile]::OpenRead($archive)
@@ -107,7 +107,7 @@ try {
     try {
         & "$bin/turns.exe" > "$stage/turns.csv"
         if($LASTEXITCODE){throw 'Packaged preset or turn regression failed'}
-        Copy-Item "$stage/turns.csv" "$root/build/turns-0913.csv"
+        Copy-Item "$stage/turns.csv" "$root/build/turns-0914.csv"
     } finally {Pop-Location}
     $source="$stage/source"
     New-Item -ItemType Directory -Force $source | Out-Null
@@ -116,6 +116,6 @@ try {
         New-Item -ItemType Directory -Force "$source/$folder" | Out-Null
         Get-ChildItem -LiteralPath $folder -File | Copy-Item -Destination "$source/$folder"
     }
-    Compress-Archive "$source/*" "$out/KineticRig-0.9.13-Source.zip" -Force
-    Get-FileHash "$out/KineticRig-0.9.13-*.zip" | Select-Object Hash,Path
+    Compress-Archive "$source/*" "$out/KineticRig-0.9.14-Source.zip" -Force
+    Get-FileHash "$out/KineticRig-0.9.14-*.zip" | Select-Object Hash,Path
 }finally{Pop-Location}

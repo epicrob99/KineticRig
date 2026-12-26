@@ -8,6 +8,7 @@
 #include "smp_maps.hpp"
 #include "ini_writes.hpp"
 #include "options_ui.hpp"
+#include "bone_editor.hpp"
 #include <Windows.h>
 #include "assignments.hpp"
 #include "scheduler.hpp"
@@ -1001,9 +1002,12 @@ void menuChecks(){
     edit("Chain slack",0,.55f);edit("Chain compliance",0,.00034f);
     check(edit("Fit collision shapes to mesh").mesh&&!runtime.mesh,"mesh invalidation");
     edit("Mesh fit strength (%)",60);edit("Mesh refresh (ms)",900);
-    check(saved.size()==18,"all advanced settings persisted");
+    edit("Pause clothed NPCs in crowds");edit("Nearby NPC threshold",9);edit("Crowd radius (game units)",333);
+    edit("Touching You interaction guard");
+    check(saved.size()==22,"all advanced settings persisted");
     Library restart;restart.load(install.root);
     for(auto cfg:{&runtime,&restart}){
+        check(cfg->clothes.enabled&&cfg->clothes.threshold==9&&cfg->clothes.radius==333&&!cfg->interactionGuard,"crowd controls persist");
         check(cfg->playerBody=="ube"&&cfg->defaultBody=="bhunp"&&cfg->trace&&cfg->slots==std::vector<int>({32,48}),"body settings match disk");
         check(cfg->bounceDistance==2300&&cfg->collisionDistance==1200&&cfg->nearRange==1600&&cfg->farRange==2600&&
               cfg->angle==250&&cfg->camera&&cfg->lineOfSight&&cfg->skip==2,"range settings match disk");
@@ -1028,7 +1032,7 @@ void menuChecks(){
     };
     auto one=run();edit("Contacts per bone",2);auto two=run();
     check(std::abs(one.y)<.001f&&two.y>.99f,"next solve observes changed contact capacity");
-    puts("PASS 18 live menu settings, INI round trip, selective refresh, failed persistence and next-solve response");
+    puts("PASS 22 live menu settings, INI round trip, selective refresh, failed persistence and next-solve response");
 }
 void addonChecks(){
     using namespace kr::addon;
@@ -1296,6 +1300,11 @@ void frameworkChecks(const char* dll){
     mouse(io,(a.x+b.x)/2,(a.y+b.y)/2);frame();
     button(io,0,true);frame();button(io,0,false);frame();
     check(values.gravity[5]>80&&values.gravity[5]<120,"real framework SOS/TNG gravity click");
+    check(page.circle&&page.itemOrigin&&page.dummy&&page.drawList,"collision chart exports");
+    BoneEditor graph;
+    graph.rows.push_back({"L Breast02",{},true,true,true,{{{0,0,0,2},{0,2,0,2}}}});
+    page.combo=[](const char*,int*,const char* const*,int,int){return false;};
+    beginFrame();begin("Collision view",nullptr,0);graph.diagram(page);end();render();
     auto start=std::chrono::steady_clock::now();
     for(int i=0;i<1000;++i)frame();
     auto us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-start).count()/1000;
@@ -1572,6 +1581,77 @@ void deliveryChecks(){
     rule.response.w=.8f;
     check(stage(23,1)->response.w==.8f,"rebind invalidates cache");
     puts("PASS reordered and retired slots, crossed chains, invalid poses, packet cache and tuning changes");
+}
+void releaseChecks(){
+    CrowdOptions gate;
+    check(!gate.pause(500,0,false,1),"crowds opt-in");
+    gate.enabled=true;
+    for(int n:{11,12,13,1,12,0})for(bool player:{false,true})for(int armor=0;armor<=4;++armor)
+        for(int d:{0,2047,2048,2049})check(gate.pause(n,float(d*d),player,armor)==
+            (!player&&armor==1&&n>=12&&d<=2048),"crowd threshold, radius and release");
+    struct Item {Rule rule;std::string key;int slot=-1;bool attachment=false;};
+    std::array<Item,3> bones{};
+    int next=0;
+    for(auto& b:bones){b.rule.moving=true;b.key=std::to_string(++next);}
+    bones[0].rule.source=true;bones[2].attachment=true;
+    auto sync=[&](int n){
+        MotionMask mask;mask.set("2",false);
+        if(gate.pause(n,0,false,1))for(auto& b:bones)if(!b.attachment)mask.set(b.key,false);
+        mask.sync(bones,[&](auto& b){b.slot=++next;},[](auto& b){b.slot=-1;});
+    };
+    sync(11);int old=bones[0].slot,attachment=bones[2].slot;
+    sync(12);check(bones[0].slot<0&&bones[0].rule.source&&bones[2].slot==attachment,"crowd keeps animated sources and equipment");
+    sync(11);check(bones[0].slot>old&&bones[1].slot<0&&bones[2].slot==attachment,"fresh resume preserving script stop");
+    check(chestBit("L Breast01")==1&&chestBit("R Breast03")==32&&!chestBit("L Breast04"),"3BA helper weights");
+    check(!interactionMoved(.01f,.0001f)&&interactionMoved(.2f,0)&&interactionMoved(0,.01f),"external displacement");
+    Installation install;
+    Library lib;lib.load(install.root);
+    ActorInfo actor{true,false,.5f,0,"",{},"3ba"};
+    auto baseline=lib.bind(actor,{});
+    BoneEdit e{75,140,120,80,135};
+    check(BoneEdit::parse(e.encode())==e&&!BoneEdit::parse("-1,2,0,0,0")&&
+        !BoneEdit::parse("100,100,100,100,100x"),"bone edit validation");
+    std::istringstream edits("[BoneOverrides]\n3ba|L Breast02="+e.encode()+"\n[Population]\nCrowdNPCs=0\nCrowdRange=9000\n");
+    lib.readSettings(edits);
+    check(lib.clothes.threshold==1&&lib.clothes.radius==8192,"crowd bounds");
+    int changes=0;
+    auto rules=lib.bind(actor,{});
+    for(auto& b:baseline)for(auto& r:rules)if(r.name==b.name){
+        if(b.name=="L Breast02"){
+            check(std::abs(r.body.response.w-b.body.response.w*.75f)<1e-5f&&
+                std::abs(r.body.spring.y-b.body.spring.y*1.4f)<.001f&&std::abs(r.body.drag.x-b.body.drag.x*1.2f)<.001f&&
+                std::abs(r.body.tune.x-b.body.tune.x*.8f)<.001f&&
+                std::abs(r.geometry.at(0).a.w-b.geometry.at(0).a.w*1.35f)<.001f,"single-bone tuning");
+            ++changes;
+        }else check(!std::memcmp(&r.body,&b.body,sizeof(Body)),"not another node");
+    }
+    check(changes==1,"one exact bone");
+    std::istringstream undo("[BoneOverrides]\n3ba|L Breast02=100,100,100,100,100\n");
+    lib.readSettings(undo);check(lib.boneEdits.empty(),"restore defaults");
+    auto frame=basis();frame.origin={1,2,3,2};
+    auto point=BoneEditor::endpoint(frame,{2,1,0,3},1);
+    check(point.x==5&&point.y==4&&point.z==3&&point.w==6,"collision view transform");
+    for(bool scalar:{false,true})for(float hz:{30.f,60.f,120.f}){
+        Solver solver(scalar);Packet packet;auto& a=*packet.data;a.control={1/hz,2,0,0};
+        Body body{};
+        for(auto& r:baseline)if(r.name=="L Breast02")body=r.body;
+        for(int i=0;i<2;++i){
+            auto& j=a.jobs[i];j=body;j.basis=basis();j.links={0,0,float(i),float(i+1)};j.quality={180,1,float(i),0};
+        }
+        float peak[2]{};
+        for(int t=0;t<hz*2;t++){
+            for(int i=0;i<2;++i)a.jobs[i].target.z=-600*std::min(t/hz,.5f);
+            check(solver.solve(a),"landing solve");
+            for(int i=0;i<2;++i){
+                float z=std::abs(a.results[i].offset.z);
+                check(std::isfinite(z),"finite impact");peak[i]=std::max(peak[i],z);
+                if(t>hz*1.8f)check(z<.05f,"settles after landing");
+            }
+        }
+        std::printf("Landing %.0f Hz: %.3f vs guarded %.3f\n",hz,peak[0],peak[1]);
+        check(peak[1]<peak[0]&&peak[1]>0,"reduced impact without disabling motion");
+    }
+    puts("PASS crowd gates, mesh diagnostics, bone edits, collision view, vertical impact");
 }
 void safetyChecks(){
     Installation install;
@@ -1923,7 +2003,7 @@ int main(int argc,char** argv)try{
         }
         return 0;
     }
-    settingChecks();menuChecks();addonChecks();savedFileChecks();fileChecks();previewChecks();motionChecks();deliveryChecks();safetyChecks();armorTests();assignmentTests();conflictTests();policyTests(install.root);switches();nativeProfiles();compareSimd();
+    releaseChecks();settingChecks();menuChecks();addonChecks();savedFileChecks();fileChecks();previewChecks();motionChecks();deliveryChecks();safetyChecks();armorTests();assignmentTests();conflictTests();policyTests(install.root);switches();nativeProfiles();compareSimd();
     for(bool scalar:{false,true}){
         Solver cpu(scalar);
         std::printf("CPU %s\n",cpu.simd);

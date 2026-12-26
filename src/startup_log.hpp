@@ -27,7 +27,7 @@ public:
             auto dir=std::filesystem::temp_directory_path(ec);
             if(ec)return;
             auto file=dir/L"KineticRig-startup.log";
-            if(write(file,"Kinetic Rig 0.9.13 | SKSEPlugin_Load entered",std::ios::trunc))
+            if(write(file,"Kinetic Rig 0.9.14 | SKSEPlugin_Load entered",std::ios::trunc))
                 trace=std::move(file);
         }catch(...){}
     }
@@ -35,7 +35,7 @@ public:
         try{
             if(dir){
                 auto file=*dir/L"KineticRig.log";
-                if(write(file,"Kinetic Rig 0.9.13",std::ios::trunc)){
+                if(write(file,"Kinetic Rig 0.9.14",std::ios::trunc)){
                     normal=std::move(file);
                     return;
                 }

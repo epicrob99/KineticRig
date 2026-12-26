@@ -118,7 +118,7 @@ def generate(stage):
         summary = {
             "defaults": "Install the full mod with Medium jiggle, Medium breast gravity and no added gravity elsewhere.",
             "upgrade": (
-                "Install the full 0.9.13 mod with Medium defaults. On first launch, convert saved jiggle percentages "
+                "Install the full 0.9.14 mod with Medium defaults. On first launch, convert saved jiggle percentages "
                 "to approximate the old movement. Other settings carry over. If you previously chose custom installer levels, "
                 "use Custom and reselect them for a closer match. Reselect your integration on the last screen.\n\n"
                 "Back up SKSE/Plugins/KineticRig.ini before updating. In MO2 choose Merge into the same mod. "

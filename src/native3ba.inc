@@ -10,6 +10,8 @@ struct Shared {
     std::mutex mutex;
     bool installed=false,forceFix=false,ready=false,changed=false,waiting=false;
     int token=0;
+    bool retryRequested=false;
+    std::string problem;
     ID quest=0,list=0;
     std::array<ID,24> expected{};
     bool confirmClear=false;
@@ -26,7 +28,8 @@ std::array<Spell*,3> spells{};
 constexpr ID armors[]={0x801,0x81b,0x82a,0x82f,0x803,0x81c,0x82b,0x830,
     0x805,0x81d,0x82c,0x831,0x80b,0x81e,0x82d,0x832,0x80c,0x81f,0x82e,0x833};
 constexpr ID magic[]={0x807,0x80d,0x84c};
-int session=0,revision=0,attempts=0;
+int session=0,revision=0;
+Handshake handshake;
 bool running=false,failed=false,fixInstalled=false,smp=false;
 Clock::time_point retry{},resetAt{};
 Settings cfg;
@@ -45,17 +48,25 @@ bool current(Static*,int token){
     std::lock_guard lock(shared.mutex);
     return token>0&&token==shared.token;
 }
-bool attach(Static*,int token,Quest* quest,List* actors,std::vector<int> v,std::vector<RE::TESForm*> forms){
-    if(!quest||!actors||v.size()!=bridge::count)return false;
-    Settings value;std::copy(v.begin(),v.end(),value.v.begin());
+void problem(Static*,int token,int reason){
     std::lock_guard lock(shared.mutex);
-    if(token!=shared.token||!token||shared.ready||shared.waiting||!value.valid()||
-        quest->GetFormID()!=shared.quest||actors->GetFormID()!=shared.list)return false;
-    if(forms.size()!=shared.expected.size())return false;
-    for(size_t i=0;i<forms.size();++i)if(!forms[i]||forms[i]->GetFormID()!=shared.expected[i]){
-        shared.status="3BA quest properties do not match this version. Integration inactive.";
-        return false;
-    }
+    if(!token||token!=shared.token||shared.ready||shared.waiting)return;
+    shared.problem=reason==1?"Mus3BAddonMCM not bound to 3BBB.esp quest 815.":
+        reason==2?"Mus3BPhysicsManager missing on quest 84A.":"ActorPhysicsList 849 unavailable.";
+    shared.status=shared.problem;
+}
+bool attach(Static*,int token,Quest* quest,List* actors,std::vector<int> v,std::vector<RE::TESForm*> forms){
+    std::lock_guard lock(shared.mutex);
+    if(token!=shared.token||!token||shared.ready||shared.waiting)return false;
+    auto reject=[](std::string why){shared.status=shared.problem=std::move(why);return false;};
+    if(!quest||quest->GetFormID()!=shared.quest)return reject("Unexpected 3BA controller quest.");
+    if(!actors||actors->GetFormID()!=shared.list)return reject("Unexpected 3BA actor list.");
+    if(v.size()!=bridge::count||forms.size()!=shared.expected.size())return reject("3BA script version mismatch. Reinstall the native scripts.");
+    Settings value;std::copy(v.begin(),v.end(),value.v.begin());
+    if(!value.valid())return reject("Invalid saved 3BA keys, cup, slot or switch values.");
+    for(size_t i=0;i<forms.size();++i)if(!forms[i]||forms[i]->GetFormID()!=shared.expected[i])
+        return reject(std::format("3BA record {} differs from 3BBB.esp. Expected {:08X}, got {:08X}.",
+            i,shared.expected[i],forms[i]?forms[i]->GetFormID():0));
     shared.config=value;shared.waiting=true;return true;
 }
 void request(Static*,Actor* actor,int op,int bits){
@@ -66,13 +77,13 @@ void request(Static*,Actor* actor,int op,int bits){
 }
 void begin(){
     if(!shared.installed)return;
-    controller=nullptr;list=nullptr;running=failed=false;attempts=revision=0;
+    controller=nullptr;list=nullptr;running=failed=false;handshake.restart();revision=0;
     retry=resetAt={};cfg={};nativeOwners={};
     static unsigned generation=unsigned(GetTickCount64())&0x3fffffff;
     session=int(generation=generation%0x7ffffffe+1);
     std::lock_guard lock(shared.mutex);
     shared.ready=shared.changed=shared.waiting=false;shared.work.clear();shared.actors.clear();
-    shared.confirmClear=false;shared.token=session;shared.quest=shared.list=0;shared.status="Waiting for 3BA quest data.";
+    shared.retryRequested=false;shared.problem.clear();shared.confirmClear=false;shared.token=session;shared.quest=shared.list=0;shared.status="Waiting for 3BA quest data.";
 }
 template<class T> T* lookup(ID local){
     auto data=RE::TESDataHandler::GetSingleton();
@@ -163,6 +174,15 @@ void settings(Settings value,bool initial=false){
 }
 bool bootstrap(){
     auto now=Clock::now();
+    auto ui=RE::UI::GetSingleton();
+    if(!ui||ui->GameIsPaused()||ui->IsMenuOpen("Loading Menu")){retry=now;return false;}
+    {
+        std::lock_guard lock(shared.mutex);
+        if(shared.retryRequested){
+            shared.retryRequested=false;handshake.restart();shared.problem.clear();
+            if(failed){controller=nullptr;failed=false;}
+        }
+    }
     if(failed)return false;
     if(!controller){
         if(!detect()){
@@ -192,9 +212,22 @@ bool bootstrap(){
             missing?" JSON missing or invalid. Using saved groups.":""));
         return true;
     }
-    if(now>=retry){
-        if(++attempts>12){failed=true;message("3BA bridge did not respond. Check script conflicts and load order.");return false;}
-        call("KRLoad");retry=now+std::chrono::seconds(2);
+    const float elapsed=std::chrono::duration<float>(now-retry).count();retry=now;
+    if(handshake.due(elapsed)){
+        RE::BSTSmartPointer<RE::BSScript::IStackCallbackFunctor> result;
+        bool dispatched=handshake.fallback()?vm&&vm->DispatchStaticCall("KineticRig3BA","Bootstrap",
+            RE::MakeFunctionArguments(int(session)),result):call("KRLoad");
+        std::string status;
+        {
+            std::lock_guard lock(shared.mutex);
+            status=!shared.problem.empty()?shared.problem:!dispatched?"Papyrus dispatch failed. Check the 3BA controller and script versions.":
+                handshake.attempts>=12?"Waiting for Papyrus. Check Mus3BAddonMCM.pex and Papyrus.0.log. Retrying every 15 seconds.":
+                "Waiting for the 3BA quest to finish loading.";
+            shared.status=status;
+        }
+        if(handshake.attempts<=12||handshake.attempts%20==0)
+            log(std::format("3BA attempt {} via {} (dispatched={}) / {}",handshake.attempts,
+                handshake.fallback()?"Bootstrap":"KRLoad",dispatched,status));
     }
     return false;
 }
@@ -313,8 +346,8 @@ void handle(Request r){
     if(auto actor=RE::TESForm::LookupByID<Actor>(r.id))actorRequest(actor,op,r.bits);
 }
 void tick(){
-    if(!shared.installed||failed||!session||!state().active||!RE::PlayerCharacter::GetSingleton())return;
-    if(!running&&!bootstrap())return;
+    if(!shared.installed||!session||!state().active||!RE::PlayerCharacter::GetSingleton())return;
+    if((running&&failed)||(!running&&!bootstrap()))return;
     std::vector<Request> work;
     std::optional<Settings> updated;
     auto ui=RE::UI::GetSingleton();
@@ -367,7 +400,9 @@ bool validOverlay(){
     for(auto name:{"Mus3BAddonMCM","Mus3BPhysicsManager","MusSOSManagerGlobal","KineticRig3BA"}){
         std::ifstream file(std::filesystem::path("Data/Scripts")/(std::string(name)+".pex"),std::ios::binary);
         std::string data(65536,'\0');file.read(data.data(),data.size());data.resize(file.gcount());
-        if(data.empty()||!lower(data).contains("kineticrig3ba")){
+        auto text=lower(data);
+        if(!text.contains("kineticrig3ba")||(std::string_view(name)=="KineticRig3BA"&&!text.contains("bootstrap"))||
+            (std::string_view(name)=="Mus3BAddonMCM"&&!text.contains("krload"))){
             log(std::format("3BA bridge file missing or overwritten: {}.pex",name));return false;
         }
     }
@@ -382,6 +417,7 @@ void init(VM* machine){
         shared.installed=false;message("Missing or overridden 3BA scripts. Check MO2 conflicts.");return;
     }
     shared.forceFix=GetPrivateProfileIntW(L"Native3BA",L"ForceOBodyFix",0,std::filesystem::absolute(marker).c_str())!=0;
+    vm->RegisterFunction("Problem","KineticRig3BA",problem);
     vm->RegisterFunction("Attach","KineticRig3BA",attach);
     vm->RegisterFunction("Current","KineticRig3BA",current);
     vm->RegisterFunction("Request","KineticRig3BA",request);
@@ -390,5 +426,8 @@ void init(VM* machine){
 void draw(MenuPage& page){
     std::lock_guard lock(shared.mutex);
     drawControls(page,shared);
+    if(shared.installed&&!shared.ready&&page.small("Retry 3BA connection")){
+        shared.retryRequested=true;shared.status="Resume gameplay to retry.";
+    }
 }
 } // namespace native3

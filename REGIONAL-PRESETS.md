@@ -8,7 +8,7 @@ See the [regional editor, HIMBO and SMP instructions](PHYSICS-099.md) to create 
 
 ## Try the included presets
 
-1. Install the complete 0.9.13 FOMOD. Leave NBCPP and CBPC disabled. Keep your skeleton, body meshes and any SMP components you use.
+1. Install the complete 0.9.14 FOMOD. Leave NBCPP and CBPC disabled. Keep your skeleton, body meshes and any SMP components you use.
 2. Load a save with physics enabled. Open **SKSE Menu Framework → Kinetic Rig → Preset preview → Import NBCPP**. In the VR panel use **Presets**.
 3. Choose **Scan saved data**, then **Save presets only**. With no personal input you should see 60 choices and zero assignment rows. The scan reads a bundled stock data file and optional personal data only when requested.
 4. Resume play briefly. Choose **Load Preset → Imported → Regions-001**, pick a file, then try **Physics → Test player motion for 3 seconds** in third person. Revert the preview after testing. A player preview or saved player default takes precedence over regional assignments.
