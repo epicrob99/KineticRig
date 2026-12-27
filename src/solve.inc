@@ -63,6 +63,15 @@ inline bool usable(const Frame& f,Q target){
         abs(dot3(x,x)-1)<.02f&&abs(dot3(y,y)-1)<.02f&&abs(dot3(z,z)-1)<.02f&&
         abs(dot3(x,y))<.02f&&abs(dot3(y,z))<.02f&&abs(dot3(z,x))<.02f&&dot3(cross,z)>.97f;
 }
+inline Volume transformShape(const Shape& s){
+    float k=maximum(.001f,1+(s.frame.origin.w-1)*s.tag.z);
+    const auto first=endpoint(s.frame,s.a,k);
+    // The built-in receivers are spheres with two identical endpoints.
+    Volume volume{first,std::memcmp(&s.a,&s.b,sizeof(Q))==0?first:endpoint(s.frame,s.b,k),s.tag};
+    if(!finite3(xyz(volume.a))||!finite3(xyz(volume.b))||
+       !std::isfinite(volume.a.w)||!std::isfinite(volume.b.w))return {};
+    return volume;
+}
 inline R turn(const Frame& a,const Frame& b){
     return cap((dot3(xyz(a.x),xyz(b.x))+dot3(xyz(a.y),xyz(b.y))+dot3(xyz(a.z),xyz(b.z))-1)*.5f,-1,1);
 }
@@ -89,33 +98,87 @@ inline Pose makePose(V offset,R depth,V a){
 inline Pose rejected(){return makePose(zero(),-1,zero());}
 inline void recover(Scene& scene,int i,History& h,R dt){
     auto& g=scene.arena.guards;
+    // Recovery runs at frame rate. Neither interpolation endpoint may
+    // survive it and reintroduce the offset after the fade has finished.
+    scene.cadence[int(scene.arena.jobs[i].links.z)]={};
     h.remaining=maximum(0,h.remaining-dt);
     float blend=saturate(h.remaining/maximum(.001f,g.recovery));
     blend=blend*blend*(3-2*blend);
     scene.arena.results[i]=makePose(xyz(h.safeOffset)*blend,0,limitRotation(xyz(h.safeAngle)*blend,g));
     if(h.remaining==0)h.safeOffset=h.safeAngle={};
 }
+// Blend offsets and Cayley vectors, never the rows of a rotation matrix.
+// Both endpoints are in the last integrated parent frame.
+inline Pose between(const History& h,const Cadence& c,const Body& j,const Guards& g,float t){
+    V offset=xyz(c.start)+(xyz(h.safeOffset)-xyz(c.start))*t;
+    V angle=xyz(c.angle)+(xyz(h.safeAngle)-xyz(c.angle))*t;
+    if(g.rotate&&!sameBasis(h.basis,j.basis)){
+        offset=carry(h.basis,j.basis,offset)*(h.basis.origin.w/j.basis.origin.w);
+        angle=carry(h.basis,j.basis,angle);
+    }
+    return makePose(offset,c.depth,limitRotation(angle,g));
+}
 inline void simulate(Scene& scene,int i){
     const Body& j=scene.arena.jobs[i];
     // solve() validates unique slots before dispatch. Only this job can
     // access its history, including during recovery and reset.
     History& h=scene.history[int(j.links.z)];
+    auto& plan=scene.arena.schedule[i];
+    auto& c=scene.cadence[int(j.links.z)];
+    plan.state=MotionPlan::integrated;
     V movement=xyz(j.target)-xyz(h.last);
     R dt=R(scene.arena.control.x),scale=maximum(R(0.001),R(j.basis.origin.w));
     const auto& g=scene.arena.guards;
-    if(!usable(j.basis,j.target)){
-        h={};scene.arena.results[i]=rejected();return;
+    // The stored axes already passed usable() on a real integration.
+    bool identical=h.basis.origin.w>0&&sameBasis(h.basis,j.basis);
+    bool valid=identical?finite3(xyz(j.target))&&finite3(xyz(j.basis.origin)):usable(j.basis,j.target);
+    if(!valid){
+        h={};c={};scene.arena.results[i]=rejected();return;
     }
     R ratio=h.basis.origin.w/scale;
     bool reset=j.links.w!=h.last.w || j.target.w>0 || dot3(movement,movement)>g.travel2 ||
         ratio<.67f || ratio>1.5f || turn(h.basis,j.basis)<=g.resetCos;
+    // Schedule by elapsed game time, independent of packet order and frame rate.
+    // Each actor starts at a stable phase. A skipped job retains its last real
+    // sample so that its next drive uses the entire displacement and interval.
+    bool blend=false;
+    if(plan.hz||c.hz){
+        bool receiver=j.links.y>0;
+        bool changed=reset||c.hz!=plan.hz||receiver!=c.receiver||h.remaining>0;
+        bool still=plan.sleep&&!receiver&&!changed&&dot3(movement,movement)==0&&identical;
+        bool sleeping=c.quiet>=.5f;
+        if(sleeping&&still){
+            plan.state=MotionPlan::asleep;
+            scene.arena.results[i]=makePose(xyz(h.safeOffset),0,limitRotation(xyz(h.safeAngle),g));
+            return;
+        }
+        if(!reset&&!sleeping)dt+=c.elapsed;
+        if(changed||sleeping){
+            c={};c.hz=plan.hz;c.receiver=receiver;
+            c.phase=plan.phase*(1.f/256);
+        }else{
+            if(!still)c.quiet=0;
+            float frame=scene.arena.control.x;
+            c.phase+=frame*plan.hz;
+            if(c.phase<.99999f){
+                c.elapsed=dt;
+                plan.state=MotionPlan::interpolated;
+                scene.arena.results[i]=between(h,c,j,g,saturate((dt+frame)*plan.hz));
+                return;
+            }
+            c.phase-=floor(c.phase+.00001f);
+            c.elapsed=0;
+            blend=frame*plan.hz<.99999f;
+        }
+    }
     if(reset)h={};
-    else if(g.rotate&&!sameBasis(h.basis,j.basis)){
+    else if(g.rotate&&!identical){
         auto rebase=[&](Q& q,R factor){q=pack(carry(h.basis,j.basis,xyz(q))*factor,0);};
         rebase(h.displacement,ratio);rebase(h.velocity,ratio);rebase(h.contact,ratio);
         rebase(h.angular,1);rebase(h.spin,1);
         rebase(h.safeOffset,ratio);rebase(h.safeAngle,1);
     }
+    if(plan.hz){c.start=h.safeOffset;c.angle=h.safeAngle;}
     h.basis=j.basis;
     h.last=pack(xyz(j.target),j.links.w);
     if(h.remaining>0&&g.recovery>0){recover(scene,i,h,dt);return;}
@@ -188,7 +251,7 @@ inline void simulate(Scene& scene,int i){
     int capacity=int(cap(R(j.quality.y),R(1),R(4))),used=0;
     const int receivers=scene.groups?int(j.links.y):0;
     for(int a=0;a<receivers;++a){
-        const Volume& f=scene.arena.volumes[int(j.links.x)+a];
+        const Volume f=transformShape(scene.arena.shapes[int(j.links.x)+a]);
         V mid=(xyz(f.a)+xyz(f.b))*R(0.5)+shift;
         R radial=maximum(R(f.a.w),R(f.b.w));
         if(radial<=R(0))continue;
@@ -279,6 +342,19 @@ inline void simulate(Scene& scene,int i){
     if(broken||dot3(delta,delta)>=R(9801)){delta=a=zero();greatest=0;}
     a=limitRotation(a,g);
     h.safeOffset=pack(delta,0);h.safeAngle=pack(a,0);
+    if(plan.hz){
+        c.depth=sqrt(greatest);
+        if(plan.sleep&&!c.receiver&&dot3(movement,movement)==0&&
+           dot3(speed,speed)+dot3(spin,spin)+dot3(drive,drive)+dot3(push,push)<1e-8f&&
+           dot3(delta-xyz(c.start),delta-xyz(c.start))+dot3(a-xyz(c.angle),a-xyz(c.angle))<1e-10f)
+            c.quiet+=dt;
+        else c.quiet=0;
+        if(!blend){c.start=h.safeOffset;c.angle=h.safeAngle;}
+        else{
+            scene.arena.results[i]=between(h,c,j,g,scene.arena.control.x*plan.hz);
+            return;
+        }
+    }
     scene.arena.results[i]=makePose(delta,sqrt(greatest),a);
 }
 

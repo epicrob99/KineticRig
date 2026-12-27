@@ -8,6 +8,7 @@ namespace {
 struct Scene {
     Arena& arena;
     History* history;
+    Cadence* cadence;
     Bounds* bounds;
     int groups;
     Filter filter;
@@ -36,16 +37,6 @@ using std::sqrt;
 #include "vector.inc"
 #include "solve.inc"
 
-void transform(Arena& a,int i){
-    const auto& s=a.shapes[i];
-    float k=maximum(.001f,1+(s.frame.origin.w-1)*s.tag.z);
-    auto& volume=a.volumes[i];
-    const auto first=endpoint(s.frame,s.a,k);
-    // The built-in receivers are spheres with two identical endpoints.
-    volume={first,std::memcmp(&s.a,&s.b,sizeof(Q))==0?first:endpoint(s.frame,s.b,k),s.tag};
-    if(!finite3(xyz(volume.a))||!finite3(xyz(volume.b))||
-       !std::isfinite(volume.a.w)||!std::isfinite(volume.b.w))volume={};
-}
 void group(Scene& s,int index){
     auto& b=s.bounds[index];
     int count=std::min(16,int(s.arena.control.w)-index*16);
@@ -53,7 +44,7 @@ void group(Scene& s,int index){
     V lo{INFINITY,INFINITY,INFINITY},hi{-INFINITY,-INFINITY,-INFINITY};
     for(int k=0;k<count;++k){
         int i=index*16+k;
-        transform(s.arena,i);
+        s.arena.volumes[i]=transformShape(s.arena.shapes[i]);
         const auto& v=s.arena.volumes[i];
         // Allow several ULPs at large world coordinates. The shared narrow
         // phase makes the final decision for every possible intersection.
@@ -230,20 +221,13 @@ bool Solver::solve(Arena& a){
     }
     // A source-only or receiver-only frame still integrates all springs
     // and lets existing contacts decay, without building unused geometry.
-    if(!c||!hasReceivers)c=m=0;
+    if(!hasReceivers)c=0;
     // The additional SIMD pass skips up to 256 sources per mask, in
     // original order. Use exactly the padded lower-level extents.
-    Scene scene{a,memory.get(),bounds.get(),(c+15)/16,filter,clusters.get()};
-    // Source groups and receiver transforms write disjoint volume ranges.
-    const int sourceJobs=(scene.groups+3)/4;
-    chunks(0,sourceJobs+(m-c+127)/128,1,[&](int job){
-        if(job<sourceJobs){
-            for(int i=job*4;i<std::min(scene.groups,job*4+4);++i)group(scene,i);
-        }else{
-            int begin=c+128*(job-sourceJobs);
-            for(int i=begin;i<std::min(m,begin+128);++i)transform(a,i);
-        }
-    });
+    Scene scene{a,memory.get(),cadence.get(),bounds.get(),(c+15)/16,filter,clusters.get()};
+    // Only sources are shared. Compute receivers on demand, so a sleeping
+    // or interpolated bone needs no receiver transform or volume traffic.
+    chunks(0,scene.groups,4,[&](int i){group(scene,i);});
     poseBlocks<32>(a,[&](int i){simulate(scene,i);},
         [&](int i){constrain(scene,i);protectChain(a,i);});
     return true;

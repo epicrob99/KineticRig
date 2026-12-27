@@ -19,12 +19,19 @@ struct HeldPose {
 void protectChains(Arena&);
 // Only snapshots are accessed here. The game thread owns scene writes.
 void deliverPoses(const Arena& solved,Arena& current);
+struct Cadence {
+    Q start{},angle{};
+    float elapsed=0,phase=0,quiet=0,depth=0;
+    uint8_t hz=0;
+    bool receiver=false;
+};
 struct Solver {
     explicit Solver(bool scalar=false);
     Filter filter;
     const char* simd;
     bool solve(Arena&);
 private:
+    std::unique_ptr<Cadence[]> cadence=std::make_unique<Cadence[]>(BONES);
     std::unique_ptr<History[]> memory=std::make_unique<History[]>(BONES);
     std::unique_ptr<Bounds[]> clusters=std::make_unique<Bounds[]>((SHAPES+255)/256);
     std::unique_ptr<Bounds[]> bounds=std::make_unique<Bounds[]>((SHAPES+15)/16);

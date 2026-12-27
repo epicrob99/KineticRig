@@ -189,7 +189,49 @@ struct CrowdOptions {
         return !player&&armor==int(ArmorTier::clothes)&&inside(squared)&&count>=threshold;
     }
 };
+inline constexpr int attachmentLimit=BONES-26*actorLimit;
+struct AttachmentRequest {
+    uint32_t id;
+    bool player,follower,behind;
+    float squared;
+    int count;
+    bool* grant;
+};
+inline int prioritize(std::vector<AttachmentRequest>& requests,int budget){
+    int wanted=0;
+    for(auto& r:requests)wanted+=r.count;
+    if(wanted<=budget){
+        for(auto& r:requests)*r.grant=true;
+        return 0;
+    }
+    std::ranges::sort(requests,[](auto& a,auto& b){
+        if(a.player!=b.player)return a.player;
+        if(a.follower!=b.follower)return a.follower;
+        if(a.behind!=b.behind)return !a.behind;
+        return a.squared!=b.squared?a.squared<b.squared:a.id<b.id;
+    });
+    int denied=0;
+    for(auto& r:requests){
+        *r.grant=r.count<=budget;
+        if(*r.grant)budget-=r.count;else denied+=r.count;
+    }
+    return denied;
+}
+struct Performance {
+    bool batch=true,sleep=true,farContacts=false;
+    int mediumHz=30,farHz=15,behindHz=10;
+    int clothMediumHz=30,clothFarHz=15,clothBehindHz=10;
+    int attachmentBudget=attachmentLimit,inspectionUs=200,meshMultiplier=3;
+    bool operator==(const Performance&)const=default;
+    int rate(int tier,bool behind,bool attachment)const{
+        if(!tier)return 0;
+        if(tier==1)return attachment?clothMediumHz:mediumHz;
+        if(behind)return attachment?clothBehindHz:behindHz;
+        return attachment?clothFarHz:farHz;
+    }
+};
 struct RigOptions {
+    Performance performance;
     CrowdOptions clothes;
     bool interactionGuard=true;
     std::array<ShapeScale,5> calibration{};
@@ -205,7 +247,7 @@ struct RigOptions {
         bool equipment=slots!=next.slots;
         Refresh result{equipment||playerBody!=next.playerBody,equipment||defaultBody!=next.defaultBody,
             mesh!=next.mesh||fitStrength!=next.fitStrength||meshInterval!=next.meshInterval||
-            calibration!=next.calibration||alwaysMeasure!=next.alwaysMeasure};
+            performance.meshMultiplier!=next.performance.meshMultiplier||calibration!=next.calibration||alwaysMeasure!=next.alwaysMeasure};
         *this=next;
         return result;
     }

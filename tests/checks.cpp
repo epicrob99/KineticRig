@@ -1063,9 +1063,16 @@ void menuChecks(){
     edit("Mesh fit strength (%)",60);edit("Mesh refresh (ms)",900);
     edit("Pause clothed NPCs in crowds");edit("Nearby NPC threshold",9);edit("Crowd radius (game units)",333);
     edit("Touching You interaction guard");
-    check(saved.size()==22,"all advanced settings persisted");
+    edit("Batch changed skeleton branches");edit("Sleep settled distant bones");
+    edit("Allow far contacts inside contact range");
+    edit("Medium body Hz (0 full)",28);edit("Far body Hz (0 full)",13);edit("Far behind camera body Hz (0 full)",6);
+    edit("Medium attachment Hz (0 full)",23);edit("Far attachment Hz (0 full)",12);edit("Far behind camera attachment Hz (0 full)",5);
+    edit("Imported attachment bone limit",400);edit("Routine NPC inspection budget (us, 0 unlimited)",333);
+    check(edit("NPC mesh fallback interval multiplier",5).mesh,"live mesh interval multiplier");
+    check(saved.size()==34,"all advanced settings persisted");
     Library restart;restart.load(install.root);
     for(auto cfg:{&runtime,&restart}){
+        check(cfg->performance==Performance{false,false,true,28,13,6,23,12,5,400,333,5},"crowd performance settings survive restart");
         check(cfg->clothes.enabled&&cfg->clothes.threshold==9&&cfg->clothes.radius==333&&!cfg->interactionGuard,"crowd controls persist");
         check(cfg->playerBody=="ube"&&cfg->defaultBody=="bhunp"&&cfg->trace&&cfg->slots==std::vector<int>({32,48}),"body settings match disk");
         check(cfg->bounceDistance==2300&&cfg->collisionDistance==1200&&cfg->nearRange==1600&&cfg->farRange==2600&&
@@ -1635,9 +1642,10 @@ void deliveryChecks(){
         b.control.y=1;
         return &j;
     };
-    auto j=stage(22,.5f);j->chain={1,2,.2f};j->quality.w=1;
+    auto j=stage(22,.5f);j->chain={1,2,.2f};j->quality.w=1;b.schedule[0]={15,23,true,MotionPlan::asleep};
     j=stage(22,.5f);
     check(j->chain.x==0&&j->quality.w==0&&j->response.w==.25f&&j->drag.x==8&&j->tune.x==.05f,"packet reuse refreshes LOD and chain, no compounded tuning");
+    check(!b.schedule[0].hz&&b.schedule[0].state==MotionPlan::integrated,"packet reuse drops prior cadence");
     check(stage(22,1)->response.w==.5f,"live tuning invalidates cache");
     rule.response.w=.8f;
     check(stage(23,1)->response.w==.8f,"rebind invalidates cache");
@@ -1664,29 +1672,110 @@ void captureChecks(){
     struct alignas(16) Node {Node* parent;int local,world;};
     Node nodes[]={{nullptr,1,1},{&nodes[0],2,10},{&nodes[1],3,30},
                   {&nodes[2],4,120},{&nodes[3],5,600},{&nodes[1],7,70}};
-    int calls=0,base=11,tip=13;
-    auto animated=[&](Node* p)->const int*{
-        ++calls;
-        return p==&nodes[2]?&base:p==&nodes[4]?&tip:nullptr;
+    int base=11,tip=13;
+    ParentPath<Node> path;
+    path.bind(&nodes[4],nodes,[&](Node* p){return p==&nodes[2]?0:p==&nodes[4]?1:-1;});
+    struct Binding {int slot,base;bool changed;};
+    Binding bindings[]={{1,base,true},{2,tip,false}};
+    int pose=0;
+    check(path.neutral(&nodes[4],nodes,bindings,pose)&&pose==10*base*4*tip&&path.covered(bindings),"cached parent and nested writes");
+    bindings[0].slot=-1;bindings[0].changed=false;
+    check(path.neutral(&nodes[4],nodes,bindings,pose)&&pose==120*tip&&!path.covered(bindings),"cached ownership handoff");
+    nodes[2].parent=nodes;
+    check(!path.neutral(&nodes[4],nodes,bindings,pose),"ancestor replacement invalidates descendants");
+    nodes[2].parent=&nodes[1];
+    struct Branch {
+        ParentPath<Node> path;
+        bool changed;
+        int passes=0;
+        void update(){++passes;}
     };
-    ParentFrames<Node> frame;
-    auto read=[&](int k){return frame.neutral(&nodes[k],nodes,animated);};
-    check(read(4)==10*base*4*tip,"neutralize two simulated ancestors");
-    check(read(3)==10*base*4,"moving ancestors are never cached as unchanged");
-    calls=0;
-    check(read(5)==70&&calls==1,"siblings skip a shared unmodified parent");
-    check(read(5)==70&&calls==1,"same parent is not rescanned");
-    ParentFrames<Node> later;
-    check(later.neutral(&nodes[5],nodes,[&](Node* p){return p==&nodes[1]?&base:nullptr;})==base*7,
-          "changed ownership in next capture");
+    Branch branches[3]{};
+    for(int i=0;i<3;++i){
+        branches[i].changed=true;
+        branches[i].path.bind(nodes[i+2].parent,nodes,[&](Node* p){return p>=nodes+2?int(p-nodes)-2:-1;});
+    }
+    check(updateBranches(branches)==1&&branches[0].passes==1,"only highest changed parent updates");
+    branches[0].changed=false;
+    check(updateBranches(branches)==1&&branches[1].passes==1,"changed child under stationary parent updates");
+    branches[1].changed=branches[2].changed=false;
+    check(updateBranches(branches)==0,"unchanged branch");
     Node deep[67]{};
     for(int i=1;i<67;++i)deep[i]={&deep[i-1],1,2};
     deep[0].world=1;
-    auto first=[&](Node* p){return p==&deep[1]?&base:nullptr;};
-    ParentFrames<Node> limited;
-    check(limited.neutral(&deep[66],deep,first)==2&&limited.neutral(&deep[64],deep,first)==base,
-          "depth-limited walk must not cache an unverified path");
+    path.bind(&deep[66],deep,[&](Node* p){return p==&deep[1]?1:-1;});
+    check(path.neutral(&deep[66],deep,bindings,pose)&&pose==tip,"deep path retains simulated ancestor");
+    deep[1].parent=nullptr;
+    check(!path.neutral(&deep[66],deep,bindings,pose),"reject disconnected path");
     puts("PASS actor refresh, shared parent capture, ownership changes and deep skeletons");
+}
+void cadenceChecks(){
+    bool grant[6]{};
+    std::vector<AttachmentRequest> entries{
+        {10,false,false,true,5,2,&grant[0]},{11,false,false,false,10,4,&grant[1]},
+        {12,true,false,false,0,8,&grant[2]},{13,false,true,true,100,8,&grant[3]},
+        {14,false,false,false,10,4,&grant[4]},{15,false,false,false,12,1,&grant[5]}};
+    Performance perf;
+    check(!perf.rate(0,true,false)&&!perf.rate(0,true,true)&&perf.rate(1,false,false)==30&&
+          perf.rate(2,false,false)==15&&perf.rate(2,true,true)==10,"distance and behind-camera defaults");
+    perf.clothFarHz=0;
+    check(!perf.rate(2,false,true)&&perf.rate(2,false,false)==15,"independent clothing override");
+    check(prioritize(entries,21)==6&&grant[2]&&grant[3]&&grant[1]&&!grant[4]&&!grant[0]&&grant[5],"whole sets, camera, follower, id tie");
+    check(prioritize(entries,0)==27&&std::ranges::none_of(grant,[](bool g){return g;}),"release denied sets");
+    check(prioritize(entries,attachmentLimit)==0&&std::ranges::all_of(grant,[](bool g){return g;}),"return all reservations");
+    Solver solver;
+    Packet packet;auto& a=*packet.data;
+    a.control={1.f/60,1,0,0};
+    auto& j=a.jobs[0];j.basis=basis();j.links={0,0,10,1};
+    j.low={-3,-3,-3};j.high={3,3,3};j.response={0,0,.5f,1};
+    j.spring={150,150,150};j.drag={15,15,15};j.gain={1,1,1};j.spreadZ={0,0,1};
+    auto& plan=a.schedule[0];
+    auto step=[&](){
+        check(solver.solve(a)&&compat::safePose(a.results[0]),"valid scheduled pose");
+        return plan.state;
+    };
+    for(int rate:{30,15,10,17}){
+        plan={uint8_t(rate),75,false};++j.links.w;
+        check(step()==MotionPlan::integrated,"new actor starts now");
+        int due=0;
+        for(int t=0;t<120;++t){j.target.z+=.01f;due+=step()==MotionPlan::integrated;}
+        check(due==2*rate,"elapsed time scheduler");
+    }
+    plan={15,0,true};++j.links.w;
+    for(int i=0;i<50;++i)step();
+    check(step()==MotionPlan::asleep,"settled nonreceiver sleeps");
+    j.target.z+=.1f;
+    check(step()==MotionPlan::integrated&&a.results[0].offset.z!=0,"wake on animation");
+    plan.hz=0;
+    check(step()==MotionPlan::integrated,"full rate on approach");
+    plan.hz=10;step();check(step()==MotionPlan::interpolated,"between ticks");
+    j.target.z+=500;
+    check(step()==MotionPlan::integrated&&a.results[0].offset.z==0,"reset teleport on skipped frame");
+    ++j.links.w;check(step()==MotionPlan::integrated,"slot recycled on skipped frame");
+    j.target.w=1;check(step()==MotionPlan::integrated,"explicit reset");
+    j.target.w=0;
+    for(int t=0;t<60;++t)step();
+    check(step()==MotionPlan::asleep,"sleep again");
+    j.links.y=1;a.control.z=1;
+    check(step()==MotionPlan::integrated,"wake on entering contact range");
+    j.basis.x.x=NAN;
+    check(solver.solve(a)&&a.results[0].offset.w<0,"invalid basis rejected during interpolation");
+    j.basis=basis();j.links.y=0;j.target={};++j.links.w;j.gain.w=.5f;
+    step();
+    j.gain.w=30;
+    for(int i=0;i<6;++i)step();
+    j.gain.w=0;
+    for(int i=0;i<15;++i){
+        step();
+        if(i>=6)check(a.results[0].offset.z==0,"no stale interpolation after recovery");
+    }
+    for(float frame:{1.f/30,1.f/60,1.f/120}){
+        a.control.x=frame;plan={15,128,false};++j.links.w;step();
+        int count=0;
+        for(int t=0;t<int(std::round(2/frame));++t)count+=step()==MotionPlan::integrated;
+        check(count==30,"same rate across different game frame rates");
+    }
+    puts("PASS attachment priority, time-based cadence, wake, invalidation and recovery");
 }
 void releaseChecks(){
     CrowdOptions gate;
@@ -2109,7 +2198,7 @@ int main(int argc,char** argv)try{
         }
         return 0;
     }
-    captureChecks();releaseChecks();settingChecks();menuChecks();addonChecks();savedFileChecks();fileChecks();previewChecks();motionChecks();deliveryChecks();safetyChecks();armorTests();assignmentTests();conflictTests();policyTests(install.root);switches();nativeProfiles();compareSimd();packetChecks();
+    captureChecks();cadenceChecks();releaseChecks();settingChecks();menuChecks();addonChecks();savedFileChecks();fileChecks();previewChecks();motionChecks();deliveryChecks();safetyChecks();armorTests();assignmentTests();conflictTests();policyTests(install.root);switches();nativeProfiles();compareSimd();packetChecks();
     for(bool scalar:{false,true}){
         Solver cpu(scalar);
         std::printf("CPU %s\n",cpu.simd);

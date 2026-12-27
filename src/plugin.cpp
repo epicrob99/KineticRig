@@ -129,7 +129,11 @@ struct Bone {
         return interactionMoved(d,r);
     }
     unsigned token=0;
-    bool applied=false;
+    bool applied=false,changed=false,wanted=false,valid=false;
+    int chain=-1;
+    bool inherits=false;
+    ParentPath<Object> path;
+    RE::NiTransform priorParent,priorWorld;
     HeldPose held;
     int label=0,slot=-1;
     bool breast=false;
@@ -170,7 +174,8 @@ struct Bone {
         if(object->local.rotate==last.rotate)object->local.rotate=base.rotate;
         applied=false;update();
     }
-    void apply(const Pose& out,const Body& job,bool fresh=true){
+    void apply(const Pose& out,const Body& job,bool fresh,bool batch){
+        changed=false;
         if(!object->parent||object->parent!=boundParent||!compat::safePose(out)){release();return;}
         if(fresh)held={job.basis,job.target,out};
         auto& current=object->local;
@@ -179,14 +184,41 @@ struct Bone {
         for(auto q:{out.rx,out.ry,out.rz}){
             rotation.entry[row][0]=q.x;rotation.entry[row][1]=q.y;rotation.entry[row++][2]=q.z;
         }
-        current.translate=base.translate+RE::NiPoint3{out.offset.x,out.offset.y,out.offset.z};
-        current.rotate=base.rotate*rotation;
-        last=current;applied=true;update();
+        auto next=base;
+        next.translate+=RE::NiPoint3{out.offset.x,out.offset.y,out.offset.z};
+        next.rotate=base.rotate*rotation;
+        if(batch&&applied&&current==next&&last==next&&object->parent->world==priorParent&&object->world==priorWorld)return;
+        current=last=next;applied=changed=true;
+        if(!batch)update();
     }
 };
 struct Skeleton {
     RE::NiPointer<Object> root;
     std::vector<Bone> bones;
+    std::vector<size_t> sources,attachments;
+    int requested=0;
+    bool granted=false,behind=false,wake=true;
+    float squared=0;
+    uint64_t morphKey=0;
+    void topology(){
+        std::unordered_map<Object*,int> indexes;
+        for(int i=0;i<int(bones.size());++i){
+            auto& b=bones[i];indexes.emplace(b.object.get(),i);
+            if(b.rule.source)sources.push_back(i);
+            if(b.attachment)attachments.push_back(i);
+            auto& key=b.key;
+            if(key.size()==10&&(key.starts_with("l breast0")||key.starts_with("r breast0"))&&
+               key.back()>='1'&&key.back()<='3')b.chain=(key[0]=='r'?3:0)+key.back()-'1';
+        }
+        auto index=[&](Object* p){
+            auto it=indexes.find(p);return it==indexes.end()?-1:it->second;
+        };
+        for(auto& b:bones){
+            b.path.bind(b.boundParent,root.get(),index);
+            int parent=index(b.boundParent);
+            b.inherits=b.chain>0&&b.chain%3&&parent>=0&&bones[parent].chain==b.chain-1;
+        }
+    }
     std::vector<Text> absentAttachments;
     std::vector<Text> emptyEquipment;
     compat::Owner smpOwner=compat::Owner::local;
@@ -231,43 +263,52 @@ struct Skeleton {
             shape.a.w*=scale.radius*.01f;shape.b.w*=scale.radius*.01f;
         }
     }
-    std::unordered_map<Object*,size_t> moving;
+    int moving=0;
+    void start(Bone& b,unsigned& serial){
+        b.reserve();
+        if(b.attachment)++Bone::activeAttachments;
+        b.token=serial=serial%16000000+1;
+        ++moving;
+    }
+    void stop(Bone& b){
+        b.release();--moving;b.freeSlot();
+    }
     void sync(const MotionMask& mask,unsigned& serial){
-        // rule.moving is eligibility. A reserved slot means KR owns motion now.
-        // Source colliders continue following the animation or external owner.
-        mask.sync(bones,[&](Bone& b){
-            // Reserve room for all 26 standard jobs on each of 256 actors.
-            if(b.attachment&&Bone::activeAttachments>=BONES-26*actorLimit)return;
-            b.reserve();
-            if(b.attachment)++Bone::activeAttachments;
-            b.token=serial=serial%16000000+1;
-            moving.emplace(b.object.get(),size_t(&b-bones.data()));
-        },[&](Bone& b){
-            b.release();
-            moving.erase(b.object.get());
-            b.freeSlot();
-        });
-        resync=false;
+        // Determine eligibility before allocating scarce attachment slots.
+        requested=0;
+        for(auto i:attachments){
+            auto& b=bones[i];b.wanted=b.rule.moving&&mask.allows(b.key);
+            requested+=b.wanted;
+        }
+        mask.sync(bones,[&](Bone& b){if(!b.attachment)start(b,serial);},
+                        [&](Bone& b){stop(b);});
+        resync=false;wake=true;
+    }
+    void allocate(bool grant,unsigned& serial){
+        for(auto i:attachments){
+            auto& b=bones[i];
+            if(!grant||!b.wanted){if(b.slot>=0)stop(b);}
+            else if(b.slot<0)start(b,serial);
+        }
     }
     void clear(bool restore=true){
         for(auto& b:bones){if(restore)b.release();b.freeSlot();}
-        moving.clear();bones.clear();absentAttachments.clear();emptyEquipment.clear();
+        requested=0;granted=false;sources.clear();attachments.clear();
+        moving=0;bones.clear();absentAttachments.clear();emptyEquipment.clear();
         monitors.clear();guardPosition.reset();
         root.reset();interacting=false;yieldUntil={};dirty=true;external=false;smpOwner=compat::Owner::local;chestPercent=-1;
     }
     void capture(){
-        // Paused targets without a source shape have no work this frame.
-        auto needed=[&](const Bone& b){return (b.slot>=0||(collisions&&b.rule.source))&&b.object->parent==b.boundParent;};
-        for(auto& b:bones)if(needed(b))b.capture();
-        ParentFrames<Object> frames;
-        auto animated=[&](Object* p)->const RE::NiTransform*{
-            auto it=moving.find(p);
-            if(it==moving.end())return nullptr;
-            auto& bone=bones[it->second];
-            return p->parent==bone.boundParent?&bone.base:nullptr;
-        };
-        for(auto& b:bones)if(needed(b)){
-            b.parentWorld=moving.empty()?b.boundParent->world:frames.neutral(b.boundParent,root.get(),animated);
+        for(auto& b:bones){
+            b.changed=b.valid=false;
+            if(b.slot<0&&(!collisions||!b.rule.source))continue;
+            if(b.object->parent!=b.boundParent){dirty=true;continue;}
+            b.capture();b.valid=true;
+        }
+        for(auto& b:bones)if(b.valid){
+            if(!b.path.neutral(b.boundParent,root.get(),bones,b.parentWorld)){
+                dirty=true;b.valid=false;continue;
+            }
             b.world=b.parentWorld*b.base;
         }
     }
@@ -434,6 +475,17 @@ struct State {
     std::set<Id> changed,switches,meshUpdates;
     std::set<std::pair<Id,Id>> outfitUpdates;
     std::map<Id,Skeleton> crowd;
+    std::vector<AttachmentRequest> requests;
+    RegionalDefaults lastRegions;
+    Q lastTuning{};
+    std::atomic_int collectUs=0,captureUs=0,stageUs=0,publishUs=0,inspectionUs=0;
+    std::atomic_int scans=0,deferredScans=0,activeGear=0,deniedGear=0;
+    std::atomic_int updated=0,interpolated=0,sleeping=0,boneWrites=0,branches=0;
+    int routineUs=0,meshScans=0,deferred=0;
+    Id oldestDue=0;
+    static int micros(Clock::time_point start){
+        return int(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count());
+    }
     std::map<std::string,int> labels;
     std::map<std::string,RE::TESFaction*> factions;
     Assignments assignments;
@@ -671,6 +723,8 @@ struct State {
         playerHitFrames=npcHitFrames=0;
         playerChest=-1;
         workerUs=directUs=elapsed=poseUs=frameUs=pressure=cap=0;
+        collectUs=captureUs=stageUs=publishUs=inspectionUs=0;
+        scans=deferredScans=activeGear=deniedGear=updated=interpolated=sleeping=boneWrites=branches=0;
         then=lastAppliedPost={};governor={};lastFrame=0;
         delivery={};sampling=false;
         playerNotice="";
@@ -816,6 +870,7 @@ struct State {
             for(auto& name:r.ignore)exclude(bone.rule.body,label(name),false);
             rig.bones.push_back(std::move(bone));
         }
+        rig.topology();
         bridge::merge(mask,nativeOwners.mask(actor->GetFormID()));
         rig.sync(mask,serial);
         rig.resync=true; // Resolve external and regional ownership before the first capture.
@@ -836,13 +891,13 @@ struct State {
                 playerStatus+=std::format("\n{} / {}",regionNames[i],info.regional[i]);
             for(auto& f:configs.profiles)if(f.matches(info))playerStatus+=" / "+f.name;
             if(!attachments.file.empty()){
-                auto activeCount=std::ranges::count_if(rig.bones,[](auto& b){return b.attachment&&b.slot>=0;});
-                playerStatus+=std::format("\nImported attachments / {} active, {} absent, {} empty mounts",activeCount,rig.absentAttachments.size(),rig.emptyEquipment.size());
+                auto activeCount=std::ranges::count_if(rig.bones,[](auto& b){return b.attachment&&b.wanted;});
+                playerStatus+=std::format("\nImported attachments / {} matched, {} absent, {} empty mounts",activeCount,rig.absentAttachments.size(),rig.emptyEquipment.size());
             }
         }
         if(configs.trace||info.player){
             log(std::format("Actor {:08X} weight {:.1f} armor {} moving {}",actor->GetFormID(),
-                info.weight*100,info.armor,rig.moving.size()));
+                info.weight*100,info.armor,rig.moving));
             auto base=actor->GetActorBase();
             log(std::format("  Base {:08X} class {:08X} individual {}",base?base->GetFormID():0,
                 base&&base->npcClass?base->npcClass->GetFormID():0,info.individual.empty()?"default":info.individual));
@@ -854,9 +909,9 @@ struct State {
             log("Body "+info.body+" race "+info.race+" plugin "+info.racePlugin);
             for(auto& profile:configs.profiles)if(profile.matches(info))log("  Applied "+profile.name);
             if(!attachments.file.empty()){
-                auto activeCount=std::ranges::count_if(rig.bones,[](auto& b){return b.attachment&&b.slot>=0;});
-                log(std::format("  Imported attachments {} active, {} absent, {} empty mounts",activeCount,rig.absentAttachments.size(),rig.emptyEquipment.size()));
-                for(auto& b:rig.bones)if(b.attachment&&b.slot>=0)log("  Attachment "+b.rule.name);
+                auto activeCount=std::ranges::count_if(rig.bones,[](auto& b){return b.attachment&&b.wanted;});
+                log(std::format("  Imported attachments {} matched, {} absent, {} empty mounts",activeCount,rig.absentAttachments.size(),rig.emptyEquipment.size()));
+                for(auto& b:rig.bones)if(b.attachment&&b.wanted)log("  Attachment "+b.rule.name);
             }
             for(auto& b:rig.bones)if(b.breast&&b.slot>=0){
                 auto& body=b.rule.body;
@@ -866,14 +921,21 @@ struct State {
         }
         rig.dirty=false;
     }
-    void include(Actor* actor,bool player,Clock::time_point now,bool contacts=true,float squared=0){
+    void include(Actor* actor,bool player,Clock::time_point now,bool contacts=true,float squared=0,bool behind=false){
         if(!actor||actor->IsDeleted()||actor->IsDisabled())return;
         auto* root=actor->Get3D(false);
         if(!root)return;
         auto& rig=crowd[actor->GetFormID()];
-        rig.detail=governor.detail(detailLevel(squared,player,configs.nearRange,configs.farRange),player);
-        rig.collisions=contacts&&(player||governor.pressure<2||squared<=float(configs.nearRange*configs.nearRange));
-        if(rig.dirty||rig.root.get()!=root||now>=rig.inspect||now>=rig.nextMesh){
+        const auto& perf=configs.performance;
+        rig.squared=squared;rig.behind=behind;
+        const int tier=detailLevel(squared,player,configs.nearRange,configs.farRange);
+        rig.detail=tier?governor.detail(tier,player):0;
+        const bool urgent=player||rig.dirty||rig.root.get()!=root||rig.inspect==Clock::time_point{}||rig.nextMesh==Clock::time_point{};
+        const bool due=rig.dirty||rig.root.get()!=root||now>=rig.inspect||now>=rig.nextMesh;
+        if(due&&!urgent&&perf.inspectionUs&&routineUs>=perf.inspectionUs&&actor->GetFormID()!=oldestDue)++deferred;
+        else if(due){
+            auto begin=Clock::now();
+            if(urgent)rig.wake=true;
             auto base=actor->GetActorBase();if(!base)return;
             auto worn=outfit(actor);
             int gear=int(worn.tier);
@@ -887,7 +949,11 @@ struct State {
             if(race&&race->GetFile(0))info.racePlugin=race->GetFile(0)->GetFilename();
             bool triple=root->GetObjectByName(Text("L Breast01"))&&root->GetObjectByName(Text("R Breast01"));
             LiveMesh mesh;
-            bool inspectMesh=rig.dirty||rig.root.get()!=root||now>=rig.nextMesh||equipmentChanged||rig.resync;
+            auto key=morphs::query(actor,info,assignments);
+            bool physicalChange=key!=rig.morphKey||info.weight!=rig.info.weight||info.raceID!=rig.info.raceID;
+            rig.morphKey=key;
+            if(physicalChange||equipmentChanged)rig.wake=true;
+            bool inspectMesh=rig.dirty||rig.root.get()!=root||now>=rig.nextMesh||equipmentChanged||physicalChange||rig.resync;
             if(rig.root.get()!=root||rig.info.race!=info.race)rig.detected.clear();
             if(inspectMesh){
                 mesh.inspectAddon=(addonAllowed||addonSmp)&&eligible(actor);
@@ -911,7 +977,6 @@ struct State {
                 info.body=rig.detected.empty()?detectBody(info.race,info.racePlugin,triple):rig.detected;
             for(auto id:assignments.keywordIDs)if(auto k=RE::TESForm::LookupByID<RE::BGSKeyword>(id))
                 if(base->HasKeyword(k)||(race&&race->HasKeyword(k)))info.keywords.insert(id);
-            morphs::query(actor,info,assignments);
             if((assignments.scenes||watchParticipants())&&(player||squared<=float(configs.collisionDistance*configs.collisionDistance)))
                 scenes::inspect(actor,info,now);
             for(auto& [key,f]:factions)if(actor->IsInFaction(f))info.factions.insert(key);
@@ -972,14 +1037,17 @@ struct State {
                 if(player)playerChest=percent;
                 rig.refit(mesh,configs);
                 // Stagger repeated geometry scans for groups loaded in the same frame.
-                int phase=measureZones&&!player?int((actor->GetFormID()*2654435761u)>>24):0;
-                rig.nextMesh=now+std::chrono::milliseconds(configs.meshInterval*(1+rig.detail)+phase);
+                ++meshScans;
+                int phase=player?0:int((actor->GetFormID()*2654435761u)>>24);
+                int factor=player?1:perf.meshMultiplier;
+                rig.nextMesh=now+std::chrono::milliseconds(configs.meshInterval*(1+rig.detail)*factor+phase);
                 if(configs.trace)log(std::format("Mesh {:08X} model {} | shapes {} culled {} skinned {} largest {} | body {} vertices {} | HIMBO helpers {:03X} fitted {}",
                     actor->GetFormID(),LiveMesh::modelKey(actor,rig.info.female,true),mesh.geometries,mesh.culled,mesh.skinned,mesh.largest,
                     mesh.family.empty()?"unrecognized":mesh.family,mesh.count,mesh.maleWeights,rig.fitted));
                 if(player)playerFits=rig.fitted;
             }
-            rig.inspect=now+std::chrono::milliseconds(600+actor->GetFormID()%170);
+            rig.inspect=now+std::chrono::milliseconds(600+((actor->GetFormID()*2654435761u)>>24));
+            if(!urgent)routineUs+=micros(begin);
         }
         bool external=owners.take(actor->GetFormID(),player,rig.info.female,rig.info.body,squared);
         // Release the complete chain, preserving third-party transforms. A fresh slot token
@@ -989,6 +1057,10 @@ struct State {
             rig.yieldUntil=now+std::chrono::milliseconds(120);
         const bool interacting=configs.interactionGuard&&now<rig.yieldUntil;
         if(interacting!=rig.interacting){rig.interacting=interacting;rig.resync=true;}
+        if(interacting||rig.info.inScene)rig.detail=0;
+        const bool enable=contacts&&(!rig.detail||governor.pressure<2)&&(tier<2||perf.farContacts||!rig.detail);
+        if(enable!=rig.collisions)rig.wake=true;
+        rig.collisions=enable;
         const bool paused=configs.clothes.pause(observed,squared,player,rig.info.armor);
         if(rig.resync||rig.external!=external||rig.crowdPaused!=paused){
             rig.crowdPaused=paused;
@@ -997,16 +1069,15 @@ struct State {
                 std::lock_guard lock(guard);
                 if(auto it=controls.find(actor->GetFormID());it!=controls.end())mask=it->second;
             }
-            for(auto& b:rig.bones)if(!b.attachment&&
+            for(auto& b:rig.bones)if(smp.owns(actor->GetFormID(),b.key)||(!b.attachment&&
                 (paused||(interacting&&b.breast)||external||rig.smpOwner!=compat::Owner::local||(b.breast&&rig.chestPercent==0)||
-                b.rule.driver==Driver::disabled||(b.rule.driver==Driver::smp&&smpLoaded)||
-                smp.owns(actor->GetFormID(),b.key)))mask.set(b.key,false);
+                b.rule.driver==Driver::disabled||(b.rule.driver==Driver::smp&&smpLoaded))))mask.set(b.key,false);
             bridge::merge(mask,nativeOwners.mask(actor->GetFormID()));
             rig.external=external;
-            auto before=rig.moving.size();
+            auto before=rig.moving;
             rig.sync(mask,serial);
             ++handoffUpdates;
-            if(configs.trace)log(std::format("Cached handoff {:08X} moving {} -> {}",actor->GetFormID(),before,rig.moving.size()));
+            if(configs.trace)log(std::format("Cached handoff {:08X} moving {} -> {}",actor->GetFormID(),before,rig.moving));
         }
         if(player){
             const char* notice="";
@@ -1017,7 +1088,7 @@ struct State {
             else if(rig.external)notice="Soft Body Physics owns body motion.";
             else if(!rig.info.female&&rig.info.body=="himbo"&&!rig.info.himboMask)notice="HIMBO detected without helper weights. Check the active body mesh.";
             else if(!rig.info.female&&rig.info.body!="himbo")notice=rig.info.addonMask?"SOS/TNG helpers detected.":"No compatible add-on motion detected.";
-            else if(rig.moving.empty())notice="No active player bones. Check the body rig and SMP ownership.";
+            else if(!rig.moving)notice="No active player bones. Check the body rig and SMP ownership.";
             else if(!std::ranges::any_of(rig.bones,[](const Bone& b){return b.breast&&b.slot>=0;}))
                 notice="No active chest bones. Check the skeleton and SMP ownership.";
             else if(!(rig.sliders?(livePreview&&playerChoice==rig.info.preset?livePreview->motion:rig.sliders->motion):breastScale.load()))
@@ -1035,9 +1106,13 @@ struct State {
         if(previous!=statusNow){previous=statusNow;log(std::string("SBP ")+sbpText(statusNow));}
         owners={statusNow==SbpStatus::sampled,npcSlots.load(),npcRange.load()};
         bool inspect=inspectBodies.exchange(false);
+        routineUs=meshScans=deferred=0;oldestDue=0;
+        auto oldest=now;
         for(auto& [id,s]:crowd){
             s.seen=false;
             if(inspect){s.inspect={};s.nextMesh={};}
+            auto due=std::min(s.inspect,s.nextMesh);
+            if(!s.info.player&&due!=Clock::time_point{}&&due<=oldest){oldest=due;oldestDue=id;}
         }
         {
             std::lock_guard lock(guard);
@@ -1070,19 +1145,19 @@ struct State {
         cap=budget;
         const bool admitNPCs=budget>1&&range>0&&configs.angle>0;
         const auto position=player->GetPosition();
-        auto origin=position;
-        RE::NiPoint3 direction{};
+        auto origin=position,cameraOrigin=position;
+        RE::NiPoint3 direction{},cameraDirection{};
         float threshold=0;
-        if(admitNPCs&&configs.angle<360){
+        if(admitNPCs){
             const auto angle=player->GetAngleZ();
             direction={std::sin(angle),std::cos(angle),0};
             threshold=std::cos(configs.angle*.00872664626f);
-            if(configs.camera){
-                auto camera=RE::PlayerCamera::GetSingleton();
-                if(camera&&camera->cameraRoot){
-                    auto& transform=camera->cameraRoot->world;origin=transform.translate;
-                    direction=transform.rotate*RE::NiPoint3{0,1,0};
-                }
+            cameraDirection=direction;
+            auto camera=RE::PlayerCamera::GetSingleton();
+            if(camera&&camera->cameraRoot){
+                auto& transform=camera->cameraRoot->world;cameraOrigin=transform.translate;
+                cameraDirection=transform.rotate*RE::NiPoint3{0,1,0};
+                if(configs.camera){origin=cameraOrigin;direction=cameraDirection;}
             }
         }
         std::vector<std::pair<float,RE::NiPointer<Actor>>> nearby;
@@ -1136,7 +1211,8 @@ struct State {
         include(player,true,now,configs.collisionDistance>0);
         for(size_t i=0;i<admitted;++i){
             auto& [distance,ref]=nearby[i];
-            include(ref.get(),false,now,distance<float(configs.collisionDistance*configs.collisionDistance),distance);
+            auto delta=ref->GetPosition()-cameraOrigin;delta.z+=70;
+            include(ref.get(),false,now,distance<float(configs.collisionDistance*configs.collisionDistance),distance,cameraDirection.Dot(delta)<0);
         }
         int paused=0,external=0,smpOwned=0;
         std::erase_if(crowd,[&](auto& item){
@@ -1147,6 +1223,17 @@ struct State {
             smpOwned+=rig.smpOwner!=compat::Owner::local;
             return false;
         });
+        requests.clear();
+        for(auto& [id,rig]:crowd)if(!rig.attachments.empty())
+            requests.push_back({id,rig.info.player,rig.info.teammate,rig.behind,rig.squared,rig.requested,&rig.granted});
+        deniedGear=prioritize(requests,configs.performance.attachmentBudget);
+        // Release every displaced reservation before granting any new one.
+        if(!requests.empty()){
+            for(auto& request:requests)if(!*request.grant)crowd.at(request.id).allocate(false,serial);
+            for(auto& request:requests)if(*request.grant)crowd.at(request.id).allocate(true,serial);
+        }
+        activeGear=Bone::activeAttachments;
+        inspectionUs=routineUs;scans=meshScans;deferredScans=deferred;
         if(request)reportAddon(inspected.get());
         nearbyCount=observed;
         pausedCount=paused;
@@ -1185,15 +1272,17 @@ struct State {
     void validate(const Packet& done){
         auto& batch=*done.data;
         int n=int(batch.control.y);
-        int hits=0;
+        int hits=0,blends=0,asleep=0;
         for(int i=0;i<n;++i){
+            blends+=batch.schedule[i].state==MotionPlan::interpolated;
+            asleep+=batch.schedule[i].state==MotionPlan::asleep;
             auto& out=batch.results[i];
             for(auto q:{out.offset,out.rx,out.ry,out.rz})
                 if(!(std::abs(q.x)<100&&std::abs(q.y)<100&&std::abs(q.z)<100&&std::isfinite(q.w)))
                     {out={};out.offset.w=-1;break;}
             hits+=out.offset.w>0;
         }
-        contacts=hits;
+        contacts=hits;updated=n-blends-asleep;interpolated=blends;sleeping=asleep;
     }
     void startSample(Clock::time_point now,bool test){
         sample.begin(now,test);sampling=true;
@@ -1475,7 +1564,8 @@ struct State {
                 refresh=configs.apply(menuOptions);
                 optionsChanged=false;
             }
-            if(refresh.mesh||refresh.player||refresh.npcs)for(auto& [id,rig]:crowd){
+            for(auto& [id,rig]:crowd){
+                rig.wake=true;
                 if(refresh.mesh)rig.nextMesh={};
                 if(rig.info.player?refresh.player:refresh.npcs)rig.inspect={};
             }
@@ -1555,7 +1645,10 @@ struct State {
         if(ready)validate(output);
         auto& batch=*input.data;
         if(!saturated)then=now;
+        auto phaseStart=Clock::now();
         collect(player,now);
+        collectUs=micros(phaseStart);phaseStart=Clock::now();
+        const auto& perf=configs.performance;
         int n=0,m=0,who=0,playerStart=0,playerEnd=0;
         Object* arms=nullptr;
         int redirects=0;
@@ -1580,7 +1673,9 @@ struct State {
                 if(b.object->local.translate.GetSquaredDistance(b.last.translate)>.000001f)++sample.replaced;
             }
             ++who;rig.capture();++counts[rig.detail];fits+=rig.fitted;
-            if(rig.collisions)for(auto& b:rig.bones)if(b.object->parent==b.boundParent&&b.rule.source&&!(b.breast&&rig.chestPercent==0)){
+            if(rig.collisions)for(auto index:rig.sources){
+                auto& b=rig.bones[index];
+                if(!b.valid||(b.breast&&rig.chestPercent==0))continue;
                 auto source=frame(b.world);
                 if(arms&&b.arm!=grip::Arm::none&&arms!=rig.root.get()){
                     // Resolve on the game thread each frame. First-person arms
@@ -1596,9 +1691,12 @@ struct State {
         }
         if(gripPolicy.active)gripSources=redirects;
         full=counts[0];medium=counts[1];low=counts[2];fittedNodes=fits;
+        captureUs=micros(phaseStart);phaseStart=Clock::now();
         int colliders=m;who=0;bool chainPass=false;
         int receivers[2]{};
         const float motion=breastScale.load()*.01f,contact=contactScale.load()*.01f,damping=dragScale.load()*.01f;
+        bool retuned=lastRegions!=liveRegions||motion!=lastTuning.x||contact!=lastTuning.y||damping!=lastTuning.z;
+        if(!saturated){lastRegions=liveRegions;lastTuning={motion,contact,damping,0};}
         batch.beginCapture(motion,contact,damping,liveRegions,livePreview);
         for(auto& [id,rig]:crowd){
             ++who;
@@ -1607,7 +1705,14 @@ struct State {
             if(settings&&rig.info.player&&livePreview&&rig.info.preset==playerChoice)settings=&*livePreview;
             bool contactEnabled=settings?settings->contact>0:contact>0;
             int chains[2][3]={{-1,-1,-1},{-1,-1,-1}};
-            for(auto& b:rig.bones)if(b.slot>=0&&b.object->parent==b.boundParent){
+            const bool wake=rig.wake||reset||retuned;
+            if(!saturated)rig.wake=false;
+            const uint8_t phase=uint8_t((id*2654435761u)>>24);
+            auto plan=[&](bool cloth){
+                return MotionPlan{uint8_t(wake?0:perf.rate(rig.detail,rig.behind,cloth)),phase,perf.sleep};
+            };
+            const MotionPlan body=plan(false),gear=plan(true);
+            for(auto& b:rig.bones)if(b.slot>=0&&b.valid){
                 if(n>=BONES)throw std::runtime_error("Motion capacity exceeded");
                 bool affected=rig.collisions&&b.rule.affected&&contactEnabled;
                 Q links{float(m),affected?float(b.rule.geometry.size()):0.f,float(b.slot),float(b.token)};
@@ -1618,8 +1723,8 @@ struct State {
                 }
                 auto& j=batch.stage(n,b.rule.body,links,quality,{},b.region,settings);
                 j.basis=frame(b.parentWorld);
-                if(b.key.size()==10&&(b.key.starts_with("l breast0")||b.key.starts_with("r breast0"))&&
-                   b.key.back()>='1'&&b.key.back()<='3')chains[b.key[0]=='r'][b.key.back()-'1']=n;
+                batch.schedule[n]=b.attachment?gear:body;
+                if(b.chain>=0)chains[b.chain/3][b.chain%3]=n;
                 j.target=frame(b.world).origin;j.target.w=reset?1.f:0.f;
                 if(rig.info.player&&stimulus!=0)j.target.z+=MotionCheck::drive(b.breast?0:b.region,stimulus);
                 if(affected)write(b,frame(b.world));
@@ -1631,24 +1736,28 @@ struct State {
                 auto& first=batch.jobs[seq[0]];
                 float slack=rig.detail<2?configs.slack*first.basis.origin.w:0.f;
                 first.chain={float(seq[1]),float(seq[2]),slack,configs.compliance};
-                for(int k=1;k<3;++k)if(jobs[seq[k]]->object->parent==jobs[seq[k-1]]->object.get())
+                for(int k=1;k<3;++k)if(jobs[seq[k]]->inherits)
                     batch.jobs[seq[k]].quality.w=1;
                 chainPass=true;
             }
         }
         playerReceivers=receivers[1];npcReceivers=receivers[0];
+        stageUs=micros(phaseStart);publishUs=boneWrites=branches=0;
         nodes=n;
         if(sampling){++sample.frames;sample.resets+=reset;}
-        if(!n){lastAppliedPost={};contacts=poseUs=workerUs=directUs=0;finish();return;}
+        if(!n){lastAppliedPost={};updated=interpolated=sleeping=contacts=poseUs=workerUs=directUs=0;finish();return;}
         batch.control={reset?1.f/60:std::min(dt,.066f),float(n),float(m),float(colliders)};
         batch.chains=chainPass;
         input.epoch=epoch;
         auto publish=[&](bool fresh){
-            int applied=0;
+            auto begin=Clock::now();
+            int applied=0,changed=0,passes=0;
+            bool batchWrites=perf.batch&&!sampling;
             bool chestHit[2]{};
             for(int i=0;i<n;++i){
                 auto& b=*jobs[i];auto& out=batch.results[i];
-                b.apply(out,batch.jobs[i],fresh);
+                b.apply(out,batch.jobs[i],fresh,batchWrites);
+                changed+=b.changed;
                 applied+=b.applied;
                 if(fresh&&b.applied&&b.breast&&out.offset.w>0&&batch.jobs[i].links.y>0&&batch.jobs[i].tune.x>0)
                     chestHit[i>=playerStart&&i<playerEnd]=true;
@@ -1664,6 +1773,14 @@ struct State {
                     }
                 }
             }
+            if(batchWrites&&changed){
+                // All locals are final before the first downward pass.
+                for(auto& [id,rig]:crowd)passes+=updateBranches(rig.bones);
+                for(int i=0;i<n;++i)if(auto& b=*jobs[i];b.changed&&b.object->parent==b.boundParent){
+                    b.priorParent=b.object->parent->world;b.priorWorld=b.object->world;
+                }
+            }
+            boneWrites=changed;branches=batchWrites?passes:changed;publishUs=micros(begin);
             if(chestHit[1])++playerHitFrames;
             if(chestHit[0])++npcHitFrames;
             if(sampling){
@@ -1862,7 +1979,7 @@ bool natives(VM* vm){
     vm->RegisterFunction("SetRigMix",script,mix,true);
     vm->RegisterFunction("PutVolume",script,putVolume,true);
     vm->RegisterFunction("RemoveVolume",script,removeVolume,true);
-    vm->RegisterFunction("ReleaseVersion",script,+[](Static*){return Text("0.9.14");});
+    vm->RegisterFunction("ReleaseVersion",script,+[](Static*){return Text("0.9.15");});
     journal.stage("Registered Kinetic Rig native API");
     return true;
 }
@@ -1918,7 +2035,7 @@ void render(MenuPage& page){
     MenuTiming timing;
     auto& s=state();std::unique_lock lock(s.guard);
     auto line=[&](std::string text){page.print(text.c_str(),nullptr);};
-    line("Kinetic Rig 0.9.14");line(s.status);
+    line("Kinetic Rig 0.9.15");line(s.status);
     if(s.menuOptions.clothes.enabled)line(s.crowdStatus());
     page.print("Open Motion sliders for jiggliness and gravity (VR: Motion).",nullptr);
     MenuTiming::show(page);
@@ -1972,6 +2089,12 @@ void render(MenuPage& page){
     line(std::format("{}   frame {:.2f} ms   main {} us   {} solve {} us   pose age {:.2f} ms",
         !s.enabled?"Paused":s.usingQueue?"Async":"Direct",s.frameUs.load()*.001,s.elapsed.load(),
         s.usingQueue?"worker":"direct",s.usingQueue?s.workerUs.load():s.directUs.load(),s.poseUs.load()*.001));
+    line(std::format("Collect {}   capture {}   stage {}   publish {} us",
+        s.collectUs.load(),s.captureUs.load(),s.stageUs.load(),s.publishUs.load()));
+    line(std::format("Routine inspections {} us   mesh scans {}   deferred {}   writes {}   branch updates {}",
+        s.inspectionUs.load(),s.scans.load(),s.deferredScans.load(),s.boneWrites.load(),s.branches.load()));
+    line(std::format("Integrated {}   interpolated {}   asleep {}   attachments {} active / {} over budget",
+        s.updated.load(),s.interpolated.load(),s.sleeping.load(),s.activeGear.load(),s.deniedGear.load()));
     line(std::format("No ready pose {}   dropped packets {}   budget level {}/3   actor limit {}",
         s.missed.load(),s.dropped.load(),s.pressure.load(),s.cap.load()));
     auto toggle=[&](const char* label,const wchar_t* key,std::atomic_bool& flag){
@@ -2297,13 +2420,13 @@ void event(SKSE::MessagingInterface::Message* msg){
 }
 SKSE_PLUGIN_VERSION=[]{
     SKSE::PluginVersionData data;
-    data.PluginName("KineticRig");data.AuthorName("Kinetic Rig contributors");data.PluginVersion({0,9,14,0});
+    data.PluginName("KineticRig");data.AuthorName("Kinetic Rig contributors");data.PluginVersion({0,9,15,0});
     data.UsesAddressLibrary();data.UsesUpdatedStructs();data.CompatibleVersions({{1,7,104,0},{1,6,1170,0},{1,4,15,0},{1,4,15,1}});
     return data;
 }();
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterface* q,SKSE::PluginInfo* info){
     if(!q||q->IsEditor()||!info)return false;
-    *info={SKSE::PluginInfo::kVersion,"KineticRig",0x90E};
+    *info={SKSE::PluginInfo::kVersion,"KineticRig",0x90F};
     const auto v=q->RuntimeVersion();
     return v==REL::Version{1,7,104,0}||v==REL::Version{1,6,1170,0}||
            v==REL::Version{1,5,97,0}||v==REL::Version{1,4,15,0}||v==REL::Version{1,4,15,1};
@@ -2357,7 +2480,7 @@ bool loadPlugin(const SKSE::LoadInterface* skse,bool& retained){
     s.configs.loadSettings(plugins);s.enabled=s.configs.physicsEnabled;s.settings();
     if(dir)
         s.monitor=std::make_unique<SbpMonitor>(*dir/"softbody.log",plugins/"skyrim-runtime-extender"/"softbody.dll");
-    auto loaded="Loaded Kinetic Rig 0.9.14 on "+runtime.string(".")+" / CBPC import + standalone regional preset migration";
+    auto loaded="Loaded Kinetic Rig 0.9.15 on "+runtime.string(".")+" / CBPC import + standalone regional preset migration";
     journal.stage("Registering SKSE callbacks");
     // At plugin load, use SKSE's deferred callback directly. CommonLib's
     // Register wrapper first resolves the game's VM singleton through REL.

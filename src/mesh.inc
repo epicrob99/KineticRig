@@ -29,7 +29,20 @@ struct LiveMesh {
     // per helper so a cropped body does not hide the shirt or pants.
     std::array<RE::NiPointer<RE::NiSkinInstance>,11> surfaces{};
     RE::NiPointer<RE::NiSkinInstance> addonSurface;
+    // Share a weighted sample between measurement and fitting in this scan.
+    // This cache dies with the inspector, including all negative results.
+    mutable std::unordered_map<Object*,std::optional<Cloud>> samples;
     bool cloud(Object* node,Cloud& out)const{
+        if(!node)return false;
+        auto [it,first]=samples.try_emplace(node);
+        if(first){
+            Cloud value;
+            if(sampleCloud(node,value))it->second=value;
+        }
+        if(!it->second)return false;
+        out=*it->second;return true;
+    }
+    bool sampleCloud(Object* node,Cloud& out)const{
         auto preferred=skin.get();
         if(!node)return false;
         if(auto name=node->name.c_str()){

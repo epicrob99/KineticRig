@@ -6,6 +6,7 @@ struct Body {
     Q target;
     Q chain;
     Q quality;
+    Q links; // Keep the entire per-frame job header in the first 128 bytes.
     Q spring;
     Q curve;
     Q drag;
@@ -15,7 +16,6 @@ struct Body {
     Q high;
     Q pushLow;
     Q pushHigh;
-    Q links;
     Q tune;
     Q angular;
     Q angularDrag;
@@ -114,7 +114,15 @@ struct SliderSettings {
     }
     Q scales()const{return {motion*.01f,contact*.01f,damping*.01f,0};}
 };
+// Zero rate means full rate. Output state belongs to the completed packet.
+struct MotionPlan {
+    enum State : uint8_t { integrated, interpolated, asleep };
+    uint8_t hz=0,phase=0;
+    bool sleep=false;
+    State state=integrated;
+};
 struct Arena {
+    MotionPlan schedule[BONES]{};
     Q control;
     Guards guards;
     bool chains=false;
@@ -141,6 +149,7 @@ struct Arena {
         control.y=0; // Never reuse entries beyond the next completed capture.
     }
     Body& stage(int index,const Body& rule,Q links,Q quality,Q chain={},int region=-1,const SliderSettings* custom=nullptr){
+        schedule[index]={};
         Body& j=jobs[index];
         if(index>=reusable||links.w==0||j.links.w!=links.w||j.links.z!=links.z){
             j=rule;

@@ -1,4 +1,5 @@
 #include "fit.hpp"
+#include "replay_scene.hpp"
 #include "scheduler.hpp"
 #include <random>
 #include <stdexcept>
@@ -18,17 +19,6 @@ void run(Library& lib,Case c,int block){
         for(auto& s:r.ignoreSelf)exclude(r.body,id(s),true);
         for(auto& s:r.ignore)exclude(r.body,id(s),false);
     }
-    auto pos=[&](std::string s){
-        float sign=s.starts_with("R ")||s.starts_with("NPC R ")?1.f:-1.f;
-        if(s.find("Breast")!=s.npos)return Q{sign*5,2.f*(s.back()-'2'),55,1};
-        if(s.find("Hand")!=s.npos)return c.hands?Q{sign*9,0,55,1}:Q{sign*17,1,32,1};
-        if(s.find("Forearm")!=s.npos)return Q{sign*15,-2,43,1};
-        if(s.find("Butt")!=s.npos)return Q{sign*5,-5,32,1};
-        if(s.find("Belly")!=s.npos)return Q{0,1,43,1};
-        if(s.find("Thigh")!=s.npos)return Q{sign*5,s.find("Front")!=s.npos?2.f:-2.f,24,1};
-        if(s.find("Calf")!=s.npos)return Q{sign*5,-2,11,1};
-        return Q{sign,1,32,1};
-    };
     // Cached job and geometry records, no game pointers.
     auto model=std::make_unique<Arena>();
     int n=0,m=0,colliders=0,chains=0;
@@ -37,7 +27,7 @@ void run(Library& lib,Case c,int block){
         for(int k=0;k<c.actors;++k){
             int seq[2][3]={{-1,-1,-1},{-1,-1,-1}};
             for(auto& r:rules){
-                auto f=basis; f.origin=pos(r.name); f.origin.x+=40*(k%16-8); f.origin.y+=40*(k/16-8);
+                auto f=basis; f.origin=replayPosition(r.name,c.hands); f.origin.x+=40*(k%16-8); f.origin.y+=40*(k/16-8);
                 if(pass==1&&r.moving){
                     require(n<BONES);
                     auto& j=model->jobs[n];j=r.body;j.basis=basis;j.target=f.origin;

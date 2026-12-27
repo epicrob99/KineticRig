@@ -29,16 +29,23 @@ namespace morphs {
     struct Read : Visitor {
         ActorInfo* info;
         const std::set<std::string>* wanted;
-        void Visit(RE::TESObjectREFR*,const char* name,const char*,float v)override{
+        uint64_t signature=0;
+        void Visit(RE::TESObjectREFR*,const char* name,const char* source,float v)override{
             if(!name)return;
+            // OBody may change a preset without replacing the actor's root.
+            // Combine morphs independent of RaceMenu's enumeration order.
+            if(source&&_stricmp(source,"OBody")==0)
+                signature+=std::hash<std::string_view>{}(name)^(uint64_t(std::bit_cast<uint32_t>(v))*2654435761u);
+            if(wanted->empty())return;
             auto key=lower(name);
             if(wanted->contains(key))info->morphs[key]+=v;
         }
     };
-    void query(Actor* actor,ActorInfo& info,const Assignments& assignments){
-        if(!api||assignments.morphNames.empty())return;
+    uint64_t query(Actor* actor,ActorInfo& info,const Assignments& assignments){
+        static const bool obody=GetModuleHandleW(L"OBody.dll")!=nullptr;
+        if(!api||(!obody&&assignments.morphNames.empty()))return 0;
         Read visitor;visitor.info=&info;visitor.wanted=&assignments.morphNames;
-        api->VisitMorphValues(actor,visitor);
+        api->VisitMorphValues(actor,visitor);return visitor.signature;
     }
 }
 

@@ -6,6 +6,12 @@ Kinetic Rig replaces CBPC for body movement and collisions in Skyrim SE and AE. 
 
 **This release is experimental.** Use a separate mod manager profile and test save. Keep each save with its matching `.skse` file.
 
+## v0.9.15 source changes
+
+The player and nearby NPCs retain full-rate motion. Distant NPCs use lower simulation rates with interpolated poses. **Rig options → Crowd performance** lets you tune bodies and imported clothing separately. The Physics page shows how many bones are updating, interpolating or asleep.
+
+See the [100-NPC 3BA clothing replay](benchmarks/CROWD-0.9.15.md) and [crowd performance settings](REFERENCE.md#crowd-performance). The download above is the earlier v0.9.14 release.
+
 ## New in v0.9.14
 
 - **Give the crowd a break.** In **Rig options**, enable **Pause clothed NPCs in crowds** and choose the NPC count and radius. Defaults are 12 NPCs within 2,048 units. The switch starts off and never pauses the player.

@@ -1,4 +1,12 @@
-# Kinetic Rig 0.9.14 verification
+# Kinetic Rig 0.9.15 verification
+
+The [100-NPC benchmark](benchmarks/CROWD-0.9.15.md) uses 3BA profiles, 30 imported eight-bone skirts, synthetic animation and the player. Median update time fell 13.1% in asynchronous mode and 8.5% in direct mode against commit 27c442c. Lower update rates softened distant motion. The report includes raw timing units, test limits and other crowd sizes.
+
+The separate full-rate 3BA and UBE regression replay matched 9,600 earlier contact counts and pose checksums. Host tests cover ancestor replacement, deep parent paths, batched branch propagation, attachment priority, zero budget, settings persistence, 30/60/120 Hz game frames, interpolation, sleeping, approaching the player, contact reactivation, slot recycling, recovery, invalid inputs and teleport resets. Local compatibility checks found all 19 expected moving bones on the 3BA and UBE meshes and passed the 3BA and OBody bridge checks.
+
+Live Skyrim verification remains open. Check near-to-far transitions while turning the camera, equip and remove a skirt, switch OBody presets and verify independent SMP ownership. Compare the Physics counters with BatchBranches enabled and disabled on the same save. Check for pose pops and stale mesh fits. The host replay does not exercise engine scene writes or measure FSMP costs.
+
+## Kinetic Rig 0.9.14 verification
 
 Local tests exercise the count and distance boundaries, player and armor exclusions, equipment retention, released motion slots, script stops, reactivation, settings persistence, exact bone targeting and collision projection. The native bridge test covers retry timing and the two dispatch routes. Compiled script property types and record IDs were checked against local 3BA and OBody fix files. The collision diagram ran in a host ImGui context using SKSE Menu Framework 1.90.8.
 

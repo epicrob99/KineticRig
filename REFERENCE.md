@@ -1,12 +1,53 @@
-# Kinetic Rig 0.9.14 reference
+# Kinetic Rig 0.9.15 reference
 
 [Quick start](README.md) · [Installation](#installation-and-upgrade) · [Upgrading from 0.9.5 or 0.9.6](#upgrade-from-095-or-096) · [Startup problems](#if-skyrim-exits-immediately) · [VR](#skyrim-vr-menu) · [Live controls](#live-controls) · [Armor](#armor-response) · [Build](#build)
 
 Kinetic Rig is licensed under the [GNU General Public License version 3](LICENSE) (GPL-3.0-only). Third-party components retain their own licenses. See [third-party notices](licenses/).
 
+## Crowd performance
+
+In **Rig options → Crowd performance**, set target simulation rates for bodies and imported attachments independently. Rates apply to admitted NPCs. The default ranges are measured from the player. A target of zero runs on every captured update. A slow game frame or a global SkipUpdates setting can lower the effective rate.
+
+| Who | Body | Independent attachments | Contacts |
+| --- | ---: | ---: | --- |
+| Player and NPCs through 480 units | Every update | Every update | Up to four per bone |
+| Medium through 1,200 | 30 Hz | 30 Hz | Up to two inside the contact range |
+| Far through 2,048 | 15 Hz | 15 Hz | Off by default |
+| Far and behind the camera | 10 Hz | 10 Hz | Off by default |
+
+The behind-camera test uses the camera's forward direction, with player facing as a fallback. It does not test occlusion. The contact range defaults to 900 units. FarContacts only has an effect when that range extends into the far tier. Dynamic budget can further reduce NPC detail or admission under load. The player and admitted close NPCs retain full detail. A recognized interaction or scene promotes the actor, subject to ownership and contact range.
+
+Kinetic Rig interpolates displacement and rotation between spring updates. Lower rates can soften motion and delay a response. Set all six rates to 0 to compare full-rate integration. With SleepIdle enabled, settled bones at reduced rates can sleep after half a second without a receiver. Changes in target, parent axes, scale, ownership, tuning or contact eligibility wake them. Movement and rotation safety limits still apply. The player never sleeps.
+
+Body-weighted clothes follow the body. Independent imported springs share a separate cap of 1,536 bones. When the cap is tight, whole eligible sets go to the player, then followers, then other NPCs. Within each group positions in front of the camera take precedence, then distance and actor ID. A set that cannot fit waits for space. Known SMP claims and script stops still apply. Avoid importing nodes already driven by an external cloth solver. Kinetic Rig cannot identify every third-party XML.
+
+To override a default, place its line under `[Population]` in `SKSE/Plugins/KineticRig/User.ini`.
+
+```ini
+[Population]
+BatchBranches=1
+SleepIdle=1
+FarContacts=0
+MediumHz=30
+FarHz=15
+BehindHz=10
+ClothMediumHz=30
+ClothFarHz=15
+ClothBehindHz=10
+AttachmentBudget=1536
+InspectionUs=200
+MeshMultiplier=3
+```
+
+BatchBranches writes the final local transforms first, then updates the highest changed nodes. Turn it off to troubleshoot a custom skeleton. The player motion test temporarily uses individual updates so it can read each write immediately.
+
+InspectionUs is a soft microsecond budget for routine NPC inspections. Zero allows unlimited routine work. The oldest due NPC can still run. Player, new skeleton, equipment, node update and explicit refresh work bypass the budget. MeshMultiplier scales the periodic NPC mesh fallback from 1 to 10 times the configured tier interval. Kinetic Rig keeps the last fit between scans. It also checks for OBody morph changes through RaceMenu when available.
+
+**Physics** displays collection, capture, staging and publication times in microseconds. Routine inspection time is included in collection. Bone counts refer to the last completed solve. The write and branch counters describe pose publication. Time spent by FSMP or rendering falls outside these counters.
+
 ## Crowds and bone editing
 
-**Upgrading to 0.9.14**. Install the complete FOMOD on a separate test profile. Back up personal INIs, presets, saves and SKSE co-saves. Replace the previous package and reselect the same integration. The DLL and native scripts must match. Remove the optional always-off example 90-ClothedNPCs.ini if you want motion to resume outside crowds.
+**Upgrading to 0.9.15**. Install the complete FOMOD on a separate test profile. Back up personal INIs, presets, saves and SKSE co-saves. Replace the previous package and reselect the same integration. The DLL and native scripts must match. Remove the optional always-off example 90-ClothedNPCs.ini if you want motion to resume outside crowds.
 
 **Crowd control**. In Rig options, turn on **Pause clothed NPCs in crowds**. The defaults below also work in SKSE/Plugins/KineticRig/User.ini.
 
@@ -40,7 +81,7 @@ Open **Preset preview → Regional editor** to give the player, nearby NPCs or g
 
 HIMBO now has a native physics profile and a local weight generator. The release also adds optional RaceMenu filters, size-based blends, OStim participant rules, GT Ultra preview, an FSMP XML tool and per-actor file maps. Read the [0.9.13 setup and limitations](ROADMAP-0913.md) before enabling these features. This build still needs live testing. It includes no user meshes, NBCPP plugin or CBPC runtime.
 
-Upgrading from 0.9.8 or 0.9.8.1? Install the complete 0.9.14 FOMOD, disable the previous contact hotfix and keep your personal output. Reimport saved NBCPP data to generate the new filters.
+Upgrading from 0.9.8 or 0.9.8.1? Install the complete 0.9.15 FOMOD, disable the previous contact hotfix and keep your personal output. Reimport saved NBCPP data to generate the new filters.
 
 ## Testing hand and forearm contact
 
@@ -56,11 +97,11 @@ The supplied arm shapes approximate palms and forearms. They do not track indivi
 
 Open **Kinetic Rig → Preset preview → Import NBCPP → Scan saved data**. The full installer includes 60 stock choices. To migrate personal data, first copy your saved files to **SKSE/Plugins/KineticRig/Import/NBCPP/**. Choose **Save presets only** or **Save presets and activate assignments**. Neither NBCPP nor CBPC is required. Disable both plugins. See [regional presets](REGIONAL-PRESETS.md) for file layout, limitations and rollback.
 
-Upgrading from 0.9.7? Preserve User.ini, assignments, personal presets and your previous installer choices. Install the full 0.9.14 FOMOD. The tuning format remains 0.9.7, so versioned sliders keep their scale.
+Upgrading from 0.9.7? Preserve User.ini, assignments, personal presets and your previous installer choices. Install the full 0.9.15 FOMOD. The tuning format remains 0.9.7, so versioned sliders keep their scale.
 
 ## Upgrade from 0.9.5 or 0.9.6
 
-Install **KineticRig-0.9.14-FOMOD.zip** as one complete mod. Kinetic Rig translates your saved sliders on the first successful launch. You don't need a separate update mod.
+Install **KineticRig-0.9.15-FOMOD.zip** as one complete mod. Kinetic Rig translates your saved sliders on the first successful launch. You don't need a separate update mod.
 
 1. **Back up the active `SKSE/Plugins/KineticRig.ini` before updating.** Include any personal presets, rules and imports. In MO2 check Overwrite and any configured output folder for the winning files.
 2. Choose **Translate 0.9.5 / 0.9.6 tuning** for Medium installer defaults. If you used different bounciness or gravity levels, choose **Custom** and reselect those levels for the closest match. Both routes convert your saved sliders. Reselect your Native 3BA option on the last screen.

@@ -309,6 +309,18 @@ void Library::readSettings(std::istream& ini){
         }
         int v=int(number(value,-1));if(v<0)continue;
         if(key=="asynchronous"){async=v!=0;adaptive=v==2;}
+        else if(key=="batchbranches")performance.batch=v!=0;
+        else if(key=="sleepidle")performance.sleep=v!=0;
+        else if(key=="farcontacts")performance.farContacts=v!=0;
+        else if(key=="mediumhz")performance.mediumHz=std::clamp(v,0,120);
+        else if(key=="farhz")performance.farHz=std::clamp(v,0,120);
+        else if(key=="behindhz")performance.behindHz=std::clamp(v,0,120);
+        else if(key=="clothmediumhz")performance.clothMediumHz=std::clamp(v,0,120);
+        else if(key=="clothfarhz")performance.clothFarHz=std::clamp(v,0,120);
+        else if(key=="clothbehindhz")performance.clothBehindHz=std::clamp(v,0,120);
+        else if(key=="attachmentbudget")performance.attachmentBudget=std::clamp(v,0,attachmentLimit);
+        else if(key=="inspectionus")performance.inspectionUs=std::clamp(v,0,10000);
+        else if(key=="meshmultiplier")performance.meshMultiplier=std::clamp(v,1,10);
         else if(key=="crowdclothes")clothes.enabled=v!=0;
         else if(key=="crowdnpcs")clothes.threshold=std::clamp(v,1,256);
         else if(key=="crowdrange")clothes.radius=std::clamp(v,1,8192);

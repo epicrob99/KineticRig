@@ -8,7 +8,7 @@ try {
     foreach($dir in @('core/SKSE/Plugins','core/KineticRig','core/Scripts','fomod')){
         New-Item -ItemType Directory -Force "$stage/$dir" | Out-Null
     }
-    $out=Join-Path $root 'dist/0.9.14-Bundle'
+    $out=Join-Path $root 'dist/0.9.15-Bundle'
     New-Item -ItemType Directory -Force $out | Out-Null
     Copy-Item "$bin/KineticRig.dll" "$stage/core/SKSE/Plugins"
     & $Python tests/loader.py "$stage/core/SKSE/Plugins/KineticRig.dll"
@@ -41,6 +41,8 @@ try {
     Copy-Item licenses "$stage/core/KineticRig" -Recurse
     Copy-Item examples "$stage/core/KineticRig/Examples" -Recurse
     Copy-Item LICENSE,PRESETS.txt "$stage/core/KineticRig"
+    New-Item -ItemType Directory -Force "$stage/core/KineticRig/benchmarks" | Out-Null
+    Copy-Item benchmarks/CROWD-0.9.15.md,benchmarks/CROWD-0.9.15.csv "$stage/core/KineticRig/benchmarks"
     Copy-Item README.md,REFERENCE.md,PHYSICS-099.md,ROADMAP-0913.md,REGIONAL-PRESETS.md,CBPC-IMPORT.md,VALIDATION.md,PROFILES.md,NATIVE-3BA.md,SCRIPT-AUDIT.md,MOTION-PREVIEW.md,SOS-TNG.md "$stage/core/KineticRig"
     New-Item -ItemType Directory -Force "$stage/core/SKSE/Plugins/KineticRig/Rigs" | Out-Null
     Copy-Item presets "$stage/core/SKSE/Plugins/KineticRig/Presets" -Recurse
@@ -50,10 +52,10 @@ try {
     Copy-Item settings/KineticRig.ini "$stage/core/SKSE/Plugins/KineticRig/Defaults.ini"
     @"
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
-<moduleName>Kinetic Rig 0.9.14</moduleName>
+<moduleName>Kinetic Rig 0.9.15</moduleName>
 </config>
 "@ | Set-Content "$stage/fomod/ModuleConfig.xml" -Encoding utf8
-    '<fomod><Name>Kinetic Rig</Name><Author>Kinetic Rig contributors</Author><Version>0.9.14</Version><Description>CPU secondary motion and contacts for Skyrim SKSE</Description></fomod>' | Set-Content "$stage/fomod/info.xml"
+    '<fomod><Name>Kinetic Rig</Name><Author>Kinetic Rig contributors</Author><Version>0.9.15</Version><Description>CPU secondary motion and contacts for Skyrim SKSE</Description></fomod>' | Set-Content "$stage/fomod/info.xml"
     & $Python tools/tune_3ba.py $stage
     if($LASTEXITCODE){throw 'Motion installer generation failed'}
     $schema=Join-Path $root 'external/ModConfig5.0-base.xsd'
@@ -63,7 +65,7 @@ try {
     $xml.XmlResolver=$null
     [void]$xml.Schemas.Add($null,$schema)
     $xml.Validate($null)
-    $archive=Join-Path $out 'KineticRig-0.9.14-FOMOD.zip'
+    $archive=Join-Path $out 'KineticRig-0.9.15-FOMOD.zip'
     Compress-Archive "$stage/*" $archive -Force
     & ./tests/fomod.ps1 -Archive $archive
     $zip=[IO.Compression.ZipFile]::OpenRead($archive)
@@ -80,7 +82,7 @@ try {
         $r=[IO.StreamReader]::new($payload['core/SKSE/Plugins/KineticRig/Defaults.ini'].Open())
         try {$ini=$r.ReadToEnd()} finally {$r.Dispose()}
         if($ini -ne (Get-Content settings/KineticRig.ini -Raw) -or !$ini.Contains('[Physics]') -or !$ini.Contains('[Population]')){throw 'Invalid CPU configuration'}
-        foreach($key in @('Actors=256','CombatActors=256','Asynchronous=1','DynamicBudget=1','SBPAuto=1','SBPNPCs=0','RotateHistory=1','LengthTolerancePercent=12','MaxRotationDegrees=12','ResetRotationDegrees=75','ResetDistance=32','RecoveryMs=100','AsyncRotationDegrees=30')){
+        foreach($key in @('Actors=256','CombatActors=256','Asynchronous=1','DynamicBudget=1','BatchBranches=1','SleepIdle=1','MediumHz=30','FarHz=15','BehindHz=10','ClothMediumHz=30','ClothFarHz=15','ClothBehindHz=10','FarContacts=0','AttachmentBudget=1536','InspectionUs=200','MeshMultiplier=3','SBPAuto=1','SBPNPCs=0','RotateHistory=1','LengthTolerancePercent=12','MaxRotationDegrees=12','ResetRotationDegrees=75','ResetDistance=32','RecoveryMs=100','AsyncRotationDegrees=30')){
             if($key -notin ($ini -split '\r?\n')){throw "Bad default $key"}
         }
         foreach($pair in @(@('core/Scripts/KineticRigNative.pex','build/KineticRigNative.pex'),@('core/SKSE/Plugins/KineticRig.dll',"$bin/KineticRig.dll"))){
@@ -107,15 +109,16 @@ try {
     try {
         & "$bin/turns.exe" > "$stage/turns.csv"
         if($LASTEXITCODE){throw 'Packaged preset or turn regression failed'}
-        Copy-Item "$stage/turns.csv" "$root/build/turns-0914.csv"
+        Copy-Item "$stage/turns.csv" "$root/build/turns-0915.csv"
     } finally {Pop-Location}
     $source="$stage/source"
     New-Item -ItemType Directory -Force $source | Out-Null
     Copy-Item LICENSE,CMakeLists.txt,PRESETS.txt,README.md,REFERENCE.md,PHYSICS-099.md,ROADMAP-0913.md,REGIONAL-PRESETS.md,CBPC-IMPORT.md,VALIDATION.md,PROFILES.md,NATIVE-3BA.md,SCRIPT-AUDIT.md,MOTION-PREVIEW.md,SOS-TNG.md,src,papyrus,licenses,migration,profiles,presets,settings,assignments,examples $source -Recurse
+    Copy-Item "$stage/core/KineticRig/benchmarks" $source -Recurse
     foreach($folder in 'tests','tools'){
         New-Item -ItemType Directory -Force "$source/$folder" | Out-Null
         Get-ChildItem -LiteralPath $folder -File | Copy-Item -Destination "$source/$folder"
     }
-    Compress-Archive "$source/*" "$out/KineticRig-0.9.14-Source.zip" -Force
-    Get-FileHash "$out/KineticRig-0.9.14-*.zip" | Select-Object Hash,Path
+    Compress-Archive "$source/*" "$out/KineticRig-0.9.15-Source.zip" -Force
+    Get-FileHash "$out/KineticRig-0.9.15-*.zip" | Select-Object Hash,Path
 }finally{Pop-Location}

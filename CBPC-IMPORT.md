@@ -1,6 +1,6 @@
-# Import CBPC motion in Kinetic Rig 0.9.14
+# Import CBPC motion in Kinetic Rig 0.9.15
 
-Open **SKSE Menu Framework → Kinetic Rig → Preset preview → Import CBPC** after loading a save. In VR open **Presets**. If the button is missing, check that the winning DLL is the 0.9.14 build with **CBPC import** in the startup line of KineticRig.log.
+Open **SKSE Menu Framework → Kinetic Rig → Preset preview → Import CBPC** after loading a save. In VR open **Presets**. If the button is missing, check that the winning DLL is the 0.9.15 build with **CBPC import** in the startup line of KineticRig.log.
 
 ## Choose the source files
 
@@ -65,5 +65,7 @@ Only recognizable secondary names are offered. The mesh must expose an actual no
 ## Conversion limits
 
 Kinetic Rig estimates spring frequency, damping, nonlinear stiffness, linear and rotational gains, cross-axis spread, travel, amplitude and gravity from supported values. A pair runs from CBPC's weight 100 then 0 to Kinetic Rig's 0 then 100. A single value applies to both ends. The result depends on the installed rig and sliders. A pair of bones shares one response, preferring left over right and front thigh over rear. The body converter covers the single and three-part chest, hips, abdomen, thighs and calves.
+
+In v0.9.15, **Rig options → Crowd performance** controls attachment rates and the shared bone limit. Clothes weighted to existing body bones need no extra imports. Leave FSMP-controlled nodes out of the selection. See [crowd performance](REFERENCE.md#crowd-performance) for priority and fallback behavior.
 
 Imported attachments use bounded springs without collision geometry. Complex cloth constraints, hair strand simulation, script calls, collision definitions, SOS/TNG settings, armor multipliers and automatic preset switching are outside the conversion. Files with Conditions are skipped. Attachment mappings accept unrestricted nodes, IsPlayer(), IsFemale(), IsMale() and NOT IsFemale(). More complex mapping conditions are skipped. Use the original engine for items that rely on features the importer cannot reproduce.
