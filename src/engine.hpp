@@ -71,6 +71,20 @@ struct ActorInfo {
     std::array<float,5> measured{-1,-1,-1,-1,-1};
     std::array<float,7> physical{-1,-1,-1,-1,-1,-1,-1};
     Drivers engines{};
+
+    // Conditions have already resolved follower, scene and morph selectors.
+    // Keep their observations current for maintenance even when the resulting
+    // preset and all other binding inputs are unchanged.
+    bool refresh(ActorInfo&& next){
+        const bool rebind=armor!=next.armor||armorID!=next.armorID||revealing!=next.revealing||
+            sizes!=next.sizes||himboMask!=next.himboMask||addonMask!=next.addonMask||
+            motionOff!=next.motionOff||allowRegions!=next.allowRegions||regional!=next.regional||
+            engines!=next.engines||individual!=next.individual||preset!=next.preset||
+            factions!=next.factions||weight!=next.weight||race!=next.race||body!=next.body||
+            racePlugin!=next.racePlugin||female!=next.female||player!=next.player;
+        *this=std::move(next);
+        return rebind;
+    }
 };
 struct Blend {std::string key;float value=0;};
 std::string lower(std::string);

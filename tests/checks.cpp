@@ -1,4 +1,5 @@
 #include "fit.hpp"
+#include "capture.hpp"
 #include "compat.hpp"
 #include "addon.hpp"
 #include "grip.hpp"
@@ -182,6 +183,64 @@ void compareSimd(){
     a->control.z=SHAPES+1;
     check(!test.solve(*a),"reject oversized frame");
     std::printf("PASS %s vs scalar, reordered slots, rotations, chain, two-frame queue and direct handoff, worst %.7g\n",test.simd,worst);
+}
+void packetChecks(){
+    Solver scalar(true),fast,unfiltered(true);
+    // Exercise both filter implementations against all sources, including
+    // partial groups, a partial final cluster and large world coordinates.
+    unfiltered.filter=[](const Bounds& b,float,float,float,float,float,float){return b.mask;};
+    Packet packet;auto& a=*packet.data;
+    a.control={1.f/60,1,260,259};
+    auto& j=a.jobs[0];j.basis=basis();j.target.w=1;
+    j.links={259,1,0,1};j.tune={1,30};j.quality=qualityFor(0,4);
+    j.pushLow={-5,-5,-5};j.pushHigh={5,5,5};
+    Q point{0,0,0,1};
+    for(int i=0;i<260;++i){
+        auto& s=a.shapes[i];s={basis(),point,point,{float(i),0,1,0}};
+        s.frame.origin.x=500000.f+i*8;
+    }
+    for(int i:{0,15,16,127,254,255,256,258}){
+        a.shapes[259].frame.origin.x=a.shapes[i].frame.origin.x+1;
+        check(unfiltered.solve(a),"full contact scan");
+        auto expected=a.results[0];
+        check(expected.offset.w==1,"reference hit");
+        for(auto solver:{&scalar,&fast})
+            check(solver->solve(a)&&!std::memcmp(&expected,&a.results[0],sizeof(Pose)),"partial group contact");
+    }
+    j.target.w=0;
+    const float hit=a.results[0].offset.x;
+    a.control.w=0;
+    check(fast.solve(a)&&a.results[0].offset.w==0&&a.results[0].offset.x>0&&a.results[0].offset.x<hit,
+          "receiver without sources releases prior contact");
+    const float release=a.results[0].offset.x;
+    a.control.w=259;j.links.y=0;
+    check(fast.solve(a)&&a.results[0].offset.w==0&&a.results[0].offset.x<release,
+          "source-only frame continues release");
+    j.links.y=1;j.target.w=1;
+    a.shapes[258].a.w=NAN;
+    check(fast.solve(a)&&a.results[0].offset.w==0,"invalid radius ignored");
+    auto control=a.control;
+    for(float dt:{0.f,-.01f,NAN,INFINITY}){
+        a.control.x=dt;check(!fast.solve(a),"reject invalid timestep");
+    }
+    a.control=control;a.control.y=1.5f;check(!fast.solve(a),"reject fractional count");
+    a.control=control;j.links.z=.5f;check(!fast.solve(a),"reject fractional slot");
+    j.links.z=0;j.links.y=.5f;check(!fast.solve(a),"reject fractional shape span");
+    j.links={0,0,0,1};a.control={1.f/60,161,0,0};a.chains=true;
+    for(int i=0;i<161;++i){
+        a.jobs[i]={};auto& job=a.jobs[i];job.basis=basis();job.target.w=1;
+        job.links={0,0,float(i),float(i+1)};
+    }
+    for(int i:{0,30,63,95,126,158}){
+        a.jobs[i].chain={float(i+1),float(i+2),.2f,0};
+        a.jobs[i+2].gain.w=3;
+    }
+    for(int t=0;t<16;++t){
+        check(fast.solve(a)&&a.results[0].offset.z>.5f,"solve disjoint chains");
+        for(int i:{30,63,95,126,158})
+            check(!std::memcmp(a.results,a.results+i,3*sizeof(Pose)),"cross-block chain matches local solve");
+    }
+    puts("PASS unfiltered contact reference, one-sided frames, malformed packets and cross-block solves");
 }
 void verify(Solver& cpu){
     advanced(cpu);
@@ -1544,6 +1603,8 @@ void deliveryChecks(){
     b.jobs[11].target.w=1;
     b.jobs[16].basis.origin.w=1.75f;
     b.jobs[23].links.w=0;
+    b.jobs[24].links.z=24.5f;
+    b.jobs[25].links.z=NAN;
     for(int i=0;i<n;++i){
         auto& job=r.jobs[i]=b.jobs[i];
         auto it=std::find_if(a.jobs,a.jobs+n,[&](const Body& prior){
@@ -1581,6 +1642,51 @@ void deliveryChecks(){
     rule.response.w=.8f;
     check(stage(23,1)->response.w==.8f,"rebind invalidates cache");
     puts("PASS reordered and retired slots, crossed chains, invalid poses, packet cache and tuning changes");
+}
+void captureChecks(){
+    ActorInfo cached{true,false,.5f,0,"",{},"3ba"};
+    auto next=cached;
+    next.teammate=next.inScene=next.playerScene=true;
+    next.measured[0]=.65f;
+    check(!cached.refresh(std::move(next))&&cached.teammate&&cached.inScene&&cached.playerScene&&
+          cached.measured[0]==.65f,"refresh maintenance state without rebinding");
+    next=cached;
+    next.teammate=next.inScene=next.playerScene=false;
+    check(!cached.refresh(std::move(next))&&!cached.teammate&&!cached.inScene&&!cached.playerScene,
+          "clear follower and scene state without changing presets");
+    next=cached;next.allowRegions=false;
+    check(cached.refresh(std::move(next))&&!cached.allowRegions,"rebind on regional permission change");
+    next=cached;next.regional[1]="new.ini";
+    check(cached.refresh(std::move(next))&&cached.regional[1]=="new.ini","rebind on changed selection");
+
+    // Multiplication is enough to distinguish engine world transforms from
+    // recomposed paths through animated local transforms.
+    struct alignas(16) Node {Node* parent;int local,world;};
+    Node nodes[]={{nullptr,1,1},{&nodes[0],2,10},{&nodes[1],3,30},
+                  {&nodes[2],4,120},{&nodes[3],5,600},{&nodes[1],7,70}};
+    int calls=0,base=11,tip=13;
+    auto animated=[&](Node* p)->const int*{
+        ++calls;
+        return p==&nodes[2]?&base:p==&nodes[4]?&tip:nullptr;
+    };
+    ParentFrames<Node> frame;
+    auto read=[&](int k){return frame.neutral(&nodes[k],nodes,animated);};
+    check(read(4)==10*base*4*tip,"neutralize two simulated ancestors");
+    check(read(3)==10*base*4,"moving ancestors are never cached as unchanged");
+    calls=0;
+    check(read(5)==70&&calls==1,"siblings skip a shared unmodified parent");
+    check(read(5)==70&&calls==1,"same parent is not rescanned");
+    ParentFrames<Node> later;
+    check(later.neutral(&nodes[5],nodes,[&](Node* p){return p==&nodes[1]?&base:nullptr;})==base*7,
+          "changed ownership in next capture");
+    Node deep[67]{};
+    for(int i=1;i<67;++i)deep[i]={&deep[i-1],1,2};
+    deep[0].world=1;
+    auto first=[&](Node* p){return p==&deep[1]?&base:nullptr;};
+    ParentFrames<Node> limited;
+    check(limited.neutral(&deep[66],deep,first)==2&&limited.neutral(&deep[64],deep,first)==base,
+          "depth-limited walk must not cache an unverified path");
+    puts("PASS actor refresh, shared parent capture, ownership changes and deep skeletons");
 }
 void releaseChecks(){
     CrowdOptions gate;
@@ -2003,7 +2109,7 @@ int main(int argc,char** argv)try{
         }
         return 0;
     }
-    releaseChecks();settingChecks();menuChecks();addonChecks();savedFileChecks();fileChecks();previewChecks();motionChecks();deliveryChecks();safetyChecks();armorTests();assignmentTests();conflictTests();policyTests(install.root);switches();nativeProfiles();compareSimd();
+    captureChecks();releaseChecks();settingChecks();menuChecks();addonChecks();savedFileChecks();fileChecks();previewChecks();motionChecks();deliveryChecks();safetyChecks();armorTests();assignmentTests();conflictTests();policyTests(install.root);switches();nativeProfiles();compareSimd();packetChecks();
     for(bool scalar:{false,true}){
         Solver cpu(scalar);
         std::printf("CPU %s\n",cpu.simd);

@@ -38,6 +38,7 @@
 #include "RE/N/NiSkinInstance.h"
 #include "RE/N/NiSkinData.h"
 #include "fit.hpp"
+#include "capture.hpp"
 #include "compat.hpp"
 #include "grip.hpp"
 #include "options_ui.hpp"
@@ -74,6 +75,8 @@
 #include <chrono>
 #include <fstream>
 #include <mutex>
+#include <ranges>
+#include <utility>
 #include <functional>
 #include <unordered_map>
 
@@ -252,32 +255,19 @@ struct Skeleton {
         monitors.clear();guardPosition.reset();
         root.reset();interacting=false;yieldUntil={};dirty=true;external=false;smpOwner=compat::Owner::local;chestPercent=-1;
     }
-    // A simulated ancestor may still carry our previous output. Recompose
-    // through the animation's local transforms without touching the scene.
-    RE::NiTransform neutral(Object* parent){
-        auto p=parent;
-        Object* chain[64];int n=0;
-        Object* highest=nullptr;int depth=0;
-        while(p&&p!=root.get()&&n<64){
-            chain[n++]=p;
-            if(moving.contains(p)){highest=p;depth=n;}
-            p=p->parent;
-        }
-        if(!highest||!highest->parent)return parent->world;
-        auto pose=highest->parent->world;
-        while(depth){
-            auto child=chain[--depth];
-            auto found=moving.find(child);
-            pose=pose*(found==moving.end()?child->local:bones[found->second].base);
-        }
-        return pose;
-    }
     void capture(){
         // Paused targets without a source shape have no work this frame.
         auto needed=[&](const Bone& b){return (b.slot>=0||(collisions&&b.rule.source))&&b.object->parent==b.boundParent;};
         for(auto& b:bones)if(needed(b))b.capture();
+        ParentFrames<Object> frames;
+        auto animated=[&](Object* p)->const RE::NiTransform*{
+            auto it=moving.find(p);
+            if(it==moving.end())return nullptr;
+            auto& bone=bones[it->second];
+            return p->parent==bone.boundParent?&bone.base:nullptr;
+        };
         for(auto& b:bones)if(needed(b)){
-            b.parentWorld=neutral(b.object->parent);
+            b.parentWorld=moving.empty()?b.boundParent->world:frames.neutral(b.boundParent,root.get(),animated);
             b.world=b.parentWorld*b.base;
         }
     }
@@ -775,8 +765,9 @@ struct State {
         }
         return winner;
     }
-    void bind(Actor* actor,Object* root,Skeleton& rig,ActorInfo info){
-        rig.clear(rig.root.get()==root);rig.root.reset(root);rig.info=info;
+    void bind(Actor* actor,Object* root,Skeleton& rig){
+        rig.clear(rig.root.get()==root);rig.root.reset(root);
+        const auto& info=rig.info;
         rig.sliders.reset();
         if(auto file=findPreset(configs,info.preset);file&&file->matches(info))rig.sliders=file->sliders;
         Options options;
@@ -791,8 +782,9 @@ struct State {
         const auto bodyCount=rules.size();
         if(!attachments.file.empty()){
             auto extra=attachments.bind(info,dynamicHair);
-            rules.insert(rules.end(),extra.begin(),extra.end());
+            rules.append_range(extra | std::views::as_rvalue);
         }
+        rig.bones.reserve(rules.size());
         std::set<Object*> bound;
         bool left3=root->GetObjectByName(Text("L Breast01"))!=nullptr;
         bool right3=root->GetObjectByName(Text("R Breast01"))!=nullptr;
@@ -953,22 +945,21 @@ struct State {
                     mesh.importSizes(actor,root,info,configs,personal.layers(actor->GetFormID(),base->GetFormID()),population,rig.info);
                 }
             }
-            if(rig.dirty||rig.root.get()!=root||equipmentChanged||rig.info.sizes!=info.sizes||rig.info.himboMask!=info.himboMask||rig.info.addonMask!=info.addonMask||rig.info.motionOff!=info.motionOff||
-               rig.info.regional!=info.regional||rig.info.engines!=info.engines||rig.info.individual!=info.individual||rig.info.preset!=info.preset||rig.info.factions!=info.factions||rig.info.weight!=info.weight||
-               rig.info.race!=info.race||rig.info.body!=info.body||rig.info.racePlugin!=info.racePlugin||rig.info.female!=info.female||
+            const bool changedBinding=rig.info.refresh(std::move(info));
+            if(rig.dirty||rig.root.get()!=root||changedBinding||
                std::ranges::any_of(rig.absentAttachments,[&](auto& name){return root->GetObjectByName(name)!=nullptr;})||
                std::ranges::any_of(rig.emptyEquipment,[&](auto& name){return equippedGeometry(root->GetObjectByName(name));})||
                std::ranges::any_of(rig.bones,[&](auto& b){return b.object->parent!=b.boundParent||
                     root->GetObjectByName(Text(b.rule.name))!=b.object.get()||(b.equipment&&!equippedGeometry(b.object.get()));}))
             {
-                auto conflict=assignments.explain(info,worn,actor->GetFormID(),base->GetFormID(),job,member,
+                auto conflict=assignments.explain(rig.info,worn,actor->GetFormID(),base->GetFormID(),job,member,
                                                   preview?playerChoice:std::string{});
                 if(!conflict.empty())log("[WARN] Preset conflict | "+conflict);
-                bind(actor,root,rig,info);
-                if(!inspectMesh&&(info.female||info.body=="himbo"))mesh.find(root);
+                bind(actor,root,rig);
+                if(!inspectMesh&&(rig.info.female||rig.info.body=="himbo"))mesh.find(root);
                 inspectMesh=true;
             }
-            auto owner=(info.female||info.body=="himbo")?bodyOwner(actor,root):compat::Owner::local;
+            auto owner=(rig.info.female||rig.info.body=="himbo")?bodyOwner(actor,root):compat::Owner::local;
             if(owner!=rig.smpOwner){
                 if(!inspectMesh){mesh.find(root);inspectMesh=true;}
                 rig.smpOwner=owner;rig.resync=true;
@@ -976,17 +967,15 @@ struct State {
                     owner==compat::Owner::gt?"GT Softbody":owner==compat::Owner::shape?"Shape Physics SMP":"standard rules"));
             }
             if(inspectMesh){
-                int percent=adaptChest&&info.female&&mesh.skin&&owner==compat::Owner::local?LiveMesh::measure(mesh.skin.get()):-1;
+                int percent=adaptChest&&rig.info.female&&mesh.skin&&owner==compat::Owner::local?LiveMesh::measure(mesh.skin.get()):-1;
                 rig.sizeResponse(percent,serial);
                 if(player)playerChest=percent;
-                rig.info.measured=info.measured;
-                rig.info.physical=info.physical;
                 rig.refit(mesh,configs);
                 // Stagger repeated geometry scans for groups loaded in the same frame.
                 int phase=measureZones&&!player?int((actor->GetFormID()*2654435761u)>>24):0;
                 rig.nextMesh=now+std::chrono::milliseconds(configs.meshInterval*(1+rig.detail)+phase);
                 if(configs.trace)log(std::format("Mesh {:08X} model {} | shapes {} culled {} skinned {} largest {} | body {} vertices {} | HIMBO helpers {:03X} fitted {}",
-                    actor->GetFormID(),LiveMesh::modelKey(actor,info.female,true),mesh.geometries,mesh.culled,mesh.skinned,mesh.largest,
+                    actor->GetFormID(),LiveMesh::modelKey(actor,rig.info.female,true),mesh.geometries,mesh.culled,mesh.skinned,mesh.largest,
                     mesh.family.empty()?"unrecognized":mesh.family,mesh.count,mesh.maleWeights,rig.fitted));
                 if(player)playerFits=rig.fitted;
             }
@@ -1079,45 +1068,61 @@ struct State {
         int range=configs.bounceDistance;
         int budget=governor.limit(player->IsInCombat()?combat.load():normal.load());
         cap=budget;
-        auto origin=player->GetPosition();
-        RE::NiPoint3 direction{std::sin(player->GetAngleZ()),std::cos(player->GetAngleZ()),0};
-        if(configs.camera){
-            auto camera=RE::PlayerCamera::GetSingleton();
-            if(camera&&camera->cameraRoot){
-                auto& transform=camera->cameraRoot->world;origin=transform.translate;
-                direction=transform.rotate*RE::NiPoint3{0,1,0};
+        const bool admitNPCs=budget>1&&range>0&&configs.angle>0;
+        const auto position=player->GetPosition();
+        auto origin=position;
+        RE::NiPoint3 direction{};
+        float threshold=0;
+        if(admitNPCs&&configs.angle<360){
+            const auto angle=player->GetAngleZ();
+            direction={std::sin(angle),std::cos(angle),0};
+            threshold=std::cos(configs.angle*.00872664626f);
+            if(configs.camera){
+                auto camera=RE::PlayerCamera::GetSingleton();
+                if(camera&&camera->cameraRoot){
+                    auto& transform=camera->cameraRoot->world;origin=transform.translate;
+                    direction=transform.rotate*RE::NiPoint3{0,1,0};
+                }
             }
         }
-        float threshold=std::cos(configs.angle*.00872664626f);
         std::vector<std::pair<float,RE::NiPointer<Actor>>> nearby;
         // Count before budget, camera and range culling. An overload must never turn the switch off.
         observed=0;
-        if(auto lists=RE::ProcessLists::GetSingleton())for(auto h:lists->highActorHandles){
+        auto lists=admitNPCs||configs.clothes.enabled?RE::ProcessLists::GetSingleton():nullptr;
+        if(lists&&admitNPCs)nearby.reserve(lists->highActorHandles.size());
+        if(lists)for(auto h:lists->highActorHandles){
             auto a=h.get();if(!a||a.get()==player)continue;
-            float d=a->GetPosition().GetSquaredDistance(player->GetPosition());
+            const auto location=a->GetPosition();
+            float d=location.GetSquaredDistance(position);
             if(configs.clothes.inside(d)&&!a->IsDeleted()&&!a->IsDisabled()&&a->Get3D(false)&&
                !a->IsDead()&&eligible(a.get()))++observed;
-            if(d>=float(range*range)||configs.angle==0)continue;
+            if(!admitNPCs||!(d<float(range*range)))continue;
             if(configs.angle<360&&d>96*96){
-                auto delta=a->GetPosition()-origin;delta.z+=70;
+                auto delta=location-origin;delta.z+=70;
                 if(direction.Dot(delta)<threshold*delta.Length())continue;
             }
-            nearby.emplace_back(d,a);
+            nearby.emplace_back(d,std::move(a));
         }
         std::ranges::sort(nearby,{},[](auto& entry){return std::pair{entry.first,entry.second->GetFormID()};});
-        // Release departing actors before reserving slots for a different crowd.
-        std::set<Id> keep{player->GetFormID()};
+        // Mark admission in the existing map instead of allocating a second
+        // tree every frame. Empty new rigs reserve no slots until include().
+        crowd[player->GetFormID()].seen=true;
         size_t admitted=0;
-        for(size_t i=0;i<nearby.size()&&keep.size()<size_t(budget);++i){
+        for(size_t i=0;i<nearby.size()&&admitted+1<size_t(budget);++i){
             auto& ref=nearby[i].second;
             bool secondary=false;
             if(ref->IsDeleted()||ref->IsDisabled()||!ref->Get3D(false)||
                (configs.lineOfSight&&!player->HasLineOfSight(ref.get(),secondary)))continue;
-            if(!keep.insert(ref->GetFormID()).second)continue;
+            if(std::exchange(crowd[ref->GetFormID()].seen,true))continue;
             if(admitted!=i)nearby[admitted]=std::move(nearby[i]);
             ++admitted;
         }
-        std::erase_if(crowd,[&](auto& item){if(keep.contains(item.first))return false;population.forget(item.first);item.second.clear();return true;});
+        // Release departing actors before reserving slots for a different crowd.
+        // Clear the mark so include() can confirm the actor still has usable 3D.
+        std::erase_if(crowd,[&](auto& item){
+            if(std::exchange(item.second.seen,false))return false;
+            population.forget(item.first);item.second.clear();return true;
+        });
         int request=inspectRequest.exchange(0);
         RE::NiPointer<Actor> inspected;
         if(request==1)inspected.reset(player);
@@ -1133,12 +1138,18 @@ struct State {
             auto& [distance,ref]=nearby[i];
             include(ref.get(),false,now,distance<float(configs.collisionDistance*configs.collisionDistance),distance);
         }
-        std::erase_if(crowd,[&](auto& item){if(item.second.seen)return false;population.forget(item.first);item.second.clear();return true;});
+        int paused=0,external=0,smpOwned=0;
+        std::erase_if(crowd,[&](auto& item){
+            auto& rig=item.second;
+            if(!rig.seen){population.forget(item.first);rig.clear();return true;}
+            paused+=rig.crowdPaused;
+            external+=rig.external;
+            smpOwned+=rig.smpOwner!=compat::Owner::local;
+            return false;
+        });
         if(request)reportAddon(inspected.get());
-        if(configs.clothes.enabled){
-            nearbyCount=observed;
-            pausedCount=int(std::ranges::count_if(crowd,[](auto& entry){return entry.second.crowdPaused;}));
-        }
+        nearbyCount=observed;
+        pausedCount=paused;
         smp.update(now);
         for(auto id:smp.resync)if(auto it=crowd.find(id);it!=crowd.end())it->second.resync=true;
         smp.resync.clear();
@@ -1168,8 +1179,8 @@ struct State {
             editor.ids=std::move(ids);editor.serialization=canSerialize;
         }
         actors=int(crowd.size());
-        delegated=int(std::ranges::count_if(crowd,[](auto& e){return e.second.external;}));
-        smpCount=int(std::ranges::count_if(crowd,[](auto& e){return e.second.smpOwner!=compat::Owner::local;}));
+        delegated=external;
+        smpCount=smpOwned;
     }
     void validate(const Packet& done){
         auto& batch=*done.data;

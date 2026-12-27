@@ -88,25 +88,23 @@ inline Pose makePose(V offset,R depth,V a){
 }
 inline Pose rejected(){return makePose(zero(),-1,zero());}
 inline void recover(Scene& scene,int i,History& h,R dt){
-    auto& j=scene.arena.jobs[i];
     auto& g=scene.arena.guards;
     h.remaining=maximum(0,h.remaining-dt);
     float blend=saturate(h.remaining/maximum(.001f,g.recovery));
     blend=blend*blend*(3-2*blend);
     scene.arena.results[i]=makePose(xyz(h.safeOffset)*blend,0,limitRotation(xyz(h.safeAngle)*blend,g));
     if(h.remaining==0)h.safeOffset=h.safeAngle={};
-    scene.history[int(j.links.z)]=h;
 }
 inline void simulate(Scene& scene,int i){
-    if(i>=int(scene.arena.control.y))return;
     const Body& j=scene.arena.jobs[i];
-    int id=int(j.links.z);
-    History h=scene.history[id];
+    // solve() validates unique slots before dispatch. Only this job can
+    // access its history, including during recovery and reset.
+    History& h=scene.history[int(j.links.z)];
     V movement=xyz(j.target)-xyz(h.last);
     R dt=R(scene.arena.control.x),scale=maximum(R(0.001),R(j.basis.origin.w));
     const auto& g=scene.arena.guards;
     if(!usable(j.basis,j.target)){
-        scene.history[id]={};scene.arena.results[i]=rejected();return;
+        h={};scene.arena.results[i]=rejected();return;
     }
     R ratio=h.basis.origin.w/scale;
     bool reset=j.links.w!=h.last.w || j.target.w>0 || dot3(movement,movement)>g.travel2 ||
@@ -188,27 +186,25 @@ inline void simulate(Scene& scene,int i){
     R greatest=R(0);
     V manifold[4];R depths[4];int ids[4];
     int capacity=int(cap(R(j.quality.y),R(1),R(4))),used=0;
-    for(int a=0;a<int(j.links.y);++a){
-        Volume f=scene.arena.volumes[int(j.links.x)+a];
+    const int receivers=scene.groups?int(j.links.y):0;
+    for(int a=0;a<receivers;++a){
+        const Volume& f=scene.arena.volumes[int(j.links.x)+a];
         V mid=(xyz(f.a)+xyz(f.b))*R(0.5)+shift;
         R radial=maximum(R(f.a.w),R(f.b.w));
         if(radial<=R(0))continue;
         V ext=abs3(xyz(f.a)-xyz(f.b))*R(0.5)+ones()*radial;
-        // SIMD only filters candidates. Keep deterministic contact ordering.
+        // All filters visit overlapping groups and sources in original order.
         for(int base=0;base<scene.groups;base+=16){
           unsigned groups=scene.filter(scene.clusters[base/16],mid.x,mid.y,mid.z,ext.x,ext.y,ext.z);
           while(groups){
             int scan=base+std::countr_zero(groups);
             groups&=groups-1;
             const auto& box=scene.bounds[scan];
-            if(mid.x+ext.x<box.minX||mid.x-ext.x>box.maxX||
-               mid.y+ext.y<box.minY||mid.y-ext.y>box.maxY||
-               mid.z+ext.z<box.minZ||mid.z-ext.z>box.maxZ)continue;
             unsigned candidates=scene.filter(box,mid.x,mid.y,mid.z,ext.x,ext.y,ext.z);
             while(candidates){
               int b=16*scan+std::countr_zero(candidates);
               candidates&=candidates-1;
-              Volume g=scene.arena.volumes[b];
+              const Volume& g=scene.arena.volumes[b];
               V distance=abs3(mid-(xyz(g.a)+xyz(g.b))*R(0.5))-ext-abs3(xyz(g.a)-xyz(g.b))*R(0.5);
               R bound=maximum(R(g.a.w),R(g.b.w));
               if(bound<=R(0)||distance.x>bound||distance.y>bound||distance.z>bound)continue;
@@ -283,7 +279,6 @@ inline void simulate(Scene& scene,int i){
     if(broken||dot3(delta,delta)>=R(9801)){delta=a=zero();greatest=0;}
     a=limitRotation(a,g);
     h.safeOffset=pack(delta,0);h.safeAngle=pack(a,0);
-    scene.history[id]=h;
     scene.arena.results[i]=makePose(delta,sqrt(greatest),a);
 }
 

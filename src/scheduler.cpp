@@ -13,7 +13,15 @@ struct Scene {
     Filter filter;
     Bounds* clusters;
 };
-unsigned scalarMask(const Bounds& b,float,float,float,float,float,float){return b.mask;}
+unsigned scalarMask(const Bounds& b,float x,float y,float z,float ex,float ey,float ez){
+    unsigned hits=0;
+    for(unsigned bits=b.mask;bits;bits&=bits-1){
+        const int i=std::countr_zero(bits);
+        if(b.lx[i]<=x+ex&&b.hx[i]>=x-ex&&b.ly[i]<=y+ey&&b.hy[i]>=y-ey&&
+           b.lz[i]<=z+ez&&b.hz[i]>=z-ez)hits|=1u<<i;
+    }
+    return hits;
+}
 using R=float;
 struct V {R x,y,z;};
 inline V vec(R x,R y,R z){return {x,y,z};}
@@ -32,14 +40,17 @@ void transform(Arena& a,int i){
     const auto& s=a.shapes[i];
     float k=maximum(.001f,1+(s.frame.origin.w-1)*s.tag.z);
     auto& volume=a.volumes[i];
-    volume={endpoint(s.frame,s.a,k),endpoint(s.frame,s.b,k),s.tag};
-    if(!finite3(xyz(volume.a))||!finite3(xyz(volume.b)))volume={};
+    const auto first=endpoint(s.frame,s.a,k);
+    // The built-in receivers are spheres with two identical endpoints.
+    volume={first,std::memcmp(&s.a,&s.b,sizeof(Q))==0?first:endpoint(s.frame,s.b,k),s.tag};
+    if(!finite3(xyz(volume.a))||!finite3(xyz(volume.b))||
+       !std::isfinite(volume.a.w)||!std::isfinite(volume.b.w))volume={};
 }
 void group(Scene& s,int index){
     auto& b=s.bounds[index];
     int count=std::min(16,int(s.arena.control.w)-index*16);
     b.mask=(1u<<count)-1;
-    b.minX=b.minY=b.minZ=INFINITY;b.maxX=b.maxY=b.maxZ=-INFINITY;
+    V lo{INFINITY,INFINITY,INFINITY},hi{-INFINITY,-INFINITY,-INFINITY};
     for(int k=0;k<count;++k){
         int i=index*16+k;
         transform(s.arena,i);
@@ -47,18 +58,18 @@ void group(Scene& s,int index){
         // Allow several ULPs at large world coordinates. The shared narrow
         // phase makes the final decision for every possible intersection.
         float r=maximum(v.a.w,v.b.w)+.001f+1e-6f*std::max({abs(v.a.x),abs(v.a.y),abs(v.a.z),abs(v.b.x),abs(v.b.y),abs(v.b.z)});
-        b.minX=std::min(b.minX,b.lx[k]=std::min(v.a.x,v.b.x)-r);
-        b.minY=std::min(b.minY,b.ly[k]=std::min(v.a.y,v.b.y)-r);
-        b.minZ=std::min(b.minZ,b.lz[k]=std::min(v.a.z,v.b.z)-r);
-        b.maxX=std::max(b.maxX,b.hx[k]=std::max(v.a.x,v.b.x)+r);
-        b.maxY=std::max(b.maxY,b.hy[k]=std::max(v.a.y,v.b.y)+r);
-        b.maxZ=std::max(b.maxZ,b.hz[k]=std::max(v.a.z,v.b.z)+r);
+        lo.x=std::min(lo.x,b.lx[k]=std::min(v.a.x,v.b.x)-r);
+        lo.y=std::min(lo.y,b.ly[k]=std::min(v.a.y,v.b.y)-r);
+        lo.z=std::min(lo.z,b.lz[k]=std::min(v.a.z,v.b.z)-r);
+        hi.x=std::max(hi.x,b.hx[k]=std::max(v.a.x,v.b.x)+r);
+        hi.y=std::max(hi.y,b.hy[k]=std::max(v.a.y,v.b.y)+r);
+        hi.z=std::max(hi.z,b.hz[k]=std::max(v.a.z,v.b.z)+r);
     }
     auto& cell=s.clusters[index/16];
     int k=index%16;
-    cell.lx[k]=b.minX;cell.hx[k]=b.maxX;
-    cell.ly[k]=b.minY;cell.hy[k]=b.maxY;
-    cell.lz[k]=b.minZ;cell.hz[k]=b.maxZ;
+    cell.lx[k]=lo.x;cell.hx[k]=hi.x;
+    cell.ly[k]=lo.y;cell.hy[k]=hi.y;
+    cell.lz[k]=lo.z;cell.hz[k]=hi.z;
     if(k==0)cell.mask=(1u<<std::min(16,s.groups-index))-1;
 }
 template<typename F> void chunks(int first,int end,int stride,F fn){
@@ -139,39 +150,22 @@ static void protectChain(Arena& a,int i){
 void protectChains(Arena& a){
     if(a.chains)chunks(0,int(a.control.y),128,[&](int i){protectChain(a,i);});
 }
-void deliverPoses(const Arena& solved,Arena& current){
-    // Check each chain while the containing block is hot. A chain crossing a
-    // block boundary waits for the join. Chain members are disjoint by design.
-    constexpr int stride=64;
+// Finish chains on the same worker as their poses. Only chains crossing a
+// block boundary need to wait for the join. Chains are disjoint by design.
+template<int stride,class Compute,class Finish>
+static void poseBlocks(Arena& current,Compute compute,Finish finish){
+    static_assert(stride>0&&stride<=64);
     uint64_t deferred[(BONES+stride-1)/stride];
     const int n=int(current.control.y),blocks=(n+stride-1)/stride;
     auto work=[&](int block){
         int first=block*stride,end=std::min(first+stride,n);
+        for(int i=first;i<end;++i)compute(i);
+        if(!current.chains)return;
         uint64_t mask=0;
         for(int i=first;i<end;++i){
-            const auto& job=current.jobs[i];
-            int slot=int(job.links.z);
-            int prev=unsigned(slot)<BONES?int(solved.bySlot[slot])-1:-1;
-            if(prev<0||job.links.w==0||solved.jobs[prev].links.w!=job.links.w){
-                current.results[i]=rejected();continue;
-            }
-            const auto& prior=solved.jobs[prev];
-            const auto& pose=solved.results[prev];
-            const auto& g=current.guards;
-            // A successful solve already checked these exact axes and scale.
-            // Translation, generation, current limits and reset flags can change.
-            if(pose.offset.w>=0&&sameBasis(prior.basis,job.basis)&&
-                pose.rx.x+pose.ry.y+pose.rz.z>=g.traceLimit){
-                V delta=xyz(job.target)-xyz(prior.target);
-                bool ok=job.target.w==0&&finite3(xyz(job.basis.origin))&&dot3(delta,delta)<=g.travel2&&
-                    turn(prior.basis,job.basis)>std::max(g.asyncCos,g.resetCos);
-                current.results[i]=ok?pose:rejected();
-            }else current.results[i]=delayedPose(prior,pose,job,g);
-        }
-        if(current.chains)for(int i=first;i<end;++i){
             const auto spec=current.jobs[i].chain;
-            if(spec.x<=i)continue;
-            if(spec.y<end)protectChain(current,i);
+            if(!(spec.x>i))continue;
+            if(spec.y<end)finish(i);
             else mask|=uint64_t(1)<<(i-first);
         }
         deferred[block]=mask;
@@ -179,7 +173,29 @@ void deliverPoses(const Arena& solved,Arena& current){
     if(blocks<=3)for(int k=0;k<blocks;++k)work(k);
     else concurrency::parallel_for(0,blocks,work);
     if(current.chains)for(int k=0;k<blocks;++k)
-        for(auto bits=deferred[k];bits;bits&=bits-1)protectChain(current,k*stride+std::countr_zero(bits));
+        for(auto bits=deferred[k];bits;bits&=bits-1)finish(k*stride+std::countr_zero(bits));
+}
+void deliverPoses(const Arena& solved,Arena& current){
+    poseBlocks<64>(current,[&](int i){
+        const auto& job=current.jobs[i];
+        float slot=job.links.z;
+        int prev=slot>=0&&slot<BONES?int(solved.bySlot[int(slot)])-1:-1;
+        if(prev<0||job.links.w==0||solved.jobs[prev].links.w!=job.links.w||solved.jobs[prev].links.z!=slot){
+            current.results[i]=rejected();return;
+        }
+        const auto& prior=solved.jobs[prev];
+        const auto& pose=solved.results[prev];
+        const auto& g=current.guards;
+        // A successful solve already checked these exact axes and scale.
+        // Translation, generation, current limits and reset flags can change.
+        if(pose.offset.w>=0&&sameBasis(prior.basis,job.basis)&&
+            pose.rx.x+pose.ry.y+pose.rz.z>=g.traceLimit){
+            V delta=xyz(job.target)-xyz(prior.target);
+            bool ok=job.target.w==0&&finite3(xyz(job.basis.origin))&&dot3(delta,delta)<=g.travel2&&
+                turn(prior.basis,job.basis)>std::max(g.asyncCos,g.resetCos);
+            current.results[i]=ok?pose:rejected();
+        }else current.results[i]=delayedPose(prior,pose,job,g);
+    },[&](int i){protectChain(current,i);});
 }
 Solver::Solver(bool scalar):filter(scalarMask),simd("Scalar"){
     if(scalar)return;
@@ -196,18 +212,25 @@ Solver::Solver(bool scalar):filter(scalarMask),simd("Scalar"){
     }
 }
 bool Solver::solve(Arena& a){
-    if(!(a.control.y>=1&&a.control.y<=BONES&&a.control.z>=0&&a.control.z<=SHAPES&&
+    if(!(a.control.x>0&&a.control.x<=1&&a.control.y>=1&&a.control.y<=BONES&&a.control.z>=0&&a.control.z<=SHAPES&&
          a.control.w>=0&&a.control.w<=a.control.z))return false;
     int n=int(a.control.y),m=int(a.control.z),c=int(a.control.w);
+    if(n!=a.control.y||m!=a.control.z||c!=a.control.w)return false;
     a.bySlot.fill(0);
+    bool hasReceivers=false;
     for(int i=0;i<n;++i){
         const Q& link=a.jobs[i].links;
-        if(!(link.z>=0&&link.z<BONES&&link.w>=0&&link.w<=16777216&&link.y>=0&&
-            (link.y==0||(link.x>=0&&link.x+link.y<=m))))return false;
+        if(!(link.z>=0&&link.z<BONES&&int(link.z)==link.z&&link.w>=0&&link.w<=16777216&&
+            (link.y==0||(link.y>0&&link.x>=0&&link.x+link.y<=m&&
+                         int(link.x)==link.x&&int(link.y)==link.y))))return false;
         auto& index=a.bySlot[int(link.z)];
         if(index)return false; // Simultaneous writes to one history are invalid.
         index=uint16_t(i+1);
+        hasReceivers|=link.y>0;
     }
+    // A source-only or receiver-only frame still integrates all springs
+    // and lets existing contacts decay, without building unused geometry.
+    if(!c||!hasReceivers)c=m=0;
     // The additional SIMD pass skips up to 256 sources per mask, in
     // original order. Use exactly the padded lower-level extents.
     Scene scene{a,memory.get(),bounds.get(),(c+15)/16,filter,clusters.get()};
@@ -221,11 +244,8 @@ bool Solver::solve(Arena& a){
             for(int i=begin;i<std::min(m,begin+128);++i)transform(a,i);
         }
     });
-    chunks(0,n,16,[&](int i){simulate(scene,i);});
-    // Finish all independent poses before projecting chains across worker groups.
-    if(a.chains)chunks(0,n,64,[&](int i){
-        if(a.jobs[i].chain.x>i){constrain(scene,i);protectChain(a,i);}
-    });
+    poseBlocks<32>(a,[&](int i){simulate(scene,i);},
+        [&](int i){constrain(scene,i);protectChain(a,i);});
     return true;
 }
 Pipeline::~Pipeline(){
